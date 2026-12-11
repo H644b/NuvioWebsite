@@ -150,6 +150,52 @@ export function buildTracksUrl(targetUrl: string, headers?: Record<string, strin
   return `/api/tracks?${params.toString()}`;
 }
 
+export function buildMkvHlsPlaylistUrl(
+  targetUrl: string,
+  headers?: Record<string, string>,
+  audioTrack?: number,
+): string {
+  const params = new URLSearchParams();
+  params.set('url', targetUrl);
+  if (headers && Object.keys(headers).length > 0) {
+    const json = JSON.stringify(headers);
+    const bytes = new TextEncoder().encode(json);
+    let binary = '';
+    bytes.forEach((b) => {
+      binary += String.fromCharCode(b);
+    });
+    const b64 = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    params.set('h', b64);
+  }
+  if (typeof audioTrack === 'number' && Number.isFinite(audioTrack) && audioTrack > 0) {
+    params.set('audioTrack', String(audioTrack));
+  }
+  return `/api/mkv/playlist.m3u8?${params.toString()}`;
+}
+
+export function buildMkvInfoUrl(
+  targetUrl: string,
+  headers?: Record<string, string>,
+  audioTrack?: number,
+): string {
+  const params = new URLSearchParams();
+  params.set('url', targetUrl);
+  if (headers && Object.keys(headers).length > 0) {
+    const json = JSON.stringify(headers);
+    const bytes = new TextEncoder().encode(json);
+    let binary = '';
+    bytes.forEach((b) => {
+      binary += String.fromCharCode(b);
+    });
+    const b64 = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    params.set('h', b64);
+  }
+  if (typeof audioTrack === 'number' && Number.isFinite(audioTrack) && audioTrack > 0) {
+    params.set('audioTrack', String(audioTrack));
+  }
+  return `/api/mkv/info?${params.toString()}`;
+}
+
 export function buildSubtitleProxyUrl(targetUrl: string, headers?: Record<string, string>): string {
   const params = new URLSearchParams();
   params.set('url', targetUrl);

@@ -11,6 +11,7 @@ import {
   Loader2,
   Send,
   SkipForward,
+  Sparkles,
   Speaker,
   Upload,
   Users,
@@ -21,6 +22,8 @@ import type { StreamPickerTarget } from '../components/streams/StreamPickerModal
 import { useNuvio } from '../context/NuvioContext';
 import {
   addonSupportsResource,
+  buildMkvHlsPlaylistUrl,
+  buildMkvInfoUrl,
   buildStreamProxyUrl,
   buildSubtitleProxyUrl,
   fetchMetaFromAddons,
@@ -63,6 +66,15 @@ function isAppleMobileBrowser(): boolean {
   }
   return false;
 }
+
+function isAppleSafariBrowser(): boolean {
+  if (isAppleMobileBrowser()) return true;
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return /^((?!chrome|chromium|crios|fxios|edg|opr|android).)*safari/i.test(ua);
+}
+
+const MKV_TRANSLATOR_AUTO_KEY = 'nuvio_safari_mkv_translator_auto';
 
 function buildExternalPlayerLinks(streamUrl: string): Array<{ label: string; href: string }> {
   const encoded = encodeURIComponent(streamUrl);
@@ -167,6 +179,21 @@ export function PlayerPage() {
   >([]);
   const [needsTapToPlay, setNeedsTapToPlay] = useState(false);
   const [iosUnsupportedMkv, setIosUnsupportedMkv] = useState(false);
+  const [autoMkvTranslator, setAutoMkvTranslator] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(MKV_TRANSLATOR_AUTO_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [mkvTranslatorEnabled, setMkvTranslatorEnabled] = useState(false);
+  const [mkvTranslatorStatus, setMkvTranslatorStatus] = useState<{
+    loading: boolean;
+    videoFourcc?: string;
+    audioLabel?: string;
+    warning?: string;
+    error?: string;
+  } | null>(null);
   const [sourceFormatFilter, setSourceFormatFilter] = useState<'ALL' | 'MP4_HLS' | 'MP4' | 'HLS' | 'MKV'>('ALL');
   const [sourceDualAudioOnly, setSourceDualAudioOnly] = useState(false);
   const [reloadingSources, setReloadingSources] = useState(false);
@@ -174,6 +201,7 @@ export function PlayerPage() {
   const [episodeDrawerSeason, setEpisodeDrawerSeason] = useState<number>(navState?.target?.season ?? 1);
   const [videoDims, setVideoDims] = useState<{ width: number; height: number } | null>(null);
   const isAppleMobile = useMemo(() => isAppleMobileBrowser(), []);
+  const isAppleSafari = useMemo(() => isAppleSafariBrowser(), []);
   const pendingSeekRef = useRef<number | null>(null);
 
   const [seriesEpisodes, setSeriesEpisodes] = useState<MetaVideo[]>([]);
@@ -187,11 +215,72 @@ export function PlayerPage() {
   const resolvedPlayUrl = useMemo(() => {
     if (!rawStreamUrl) return '';
     const effectiveUrl = resolvedDirectUrl || rawStreamUrl;
+    if (mkvTranslatorEnabled) {
+      return buildMkvHlsPlaylistUrl(effectiveUrl, activeStream?.headers, selectedContainerAudioTrack ?? undefined);
+    }
     if (usingProxy || selectedContainerAudioTrack !== null || /\.m3u8($|\?)/i.test(rawStreamUrl)) {
       return buildStreamProxyUrl(effectiveUrl, activeStream?.headers, selectedContainerAudioTrack ?? undefined);
     }
     return rawStreamUrl;
-  }, [rawStreamUrl, resolvedDirectUrl, usingProxy, activeStream?.headers, selectedContainerAudioTrack]);
+  }, [rawStreamUrl, resolvedDirectUrl, mkvTranslatorEnabled, usingProxy, activeStream?.headers, selectedContainerAudioTrack]);
+
+  const setAutoMkvTranslatorPref = useCallback((next: boolean) => {
+    setAutoMkvTranslator(next);
+    try {
+      localStorage.setItem(MKV_TRANSLATOR_AUTO_KEY, next ? '1' : '0');
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const enableMkvTranslator = useCallback(async () => {
+    const effectiveUrl = resolvedDirectUrl || rawStreamUrl;
+    if (!effectiveUrl) return;
+    setMkvTranslatorStatus({ loading: true });
+    try {
+      const infoUrl = buildMkvInfoUrl(effectiveUrl, activeStream?.headers, selectedContainerAudioTrack ?? undefined);
+      const res = await fetch(infoUrl);
+      const data = (await res.json()) as {
+        supported?: boolean;
+        video?: { fourcc?: string; width?: number; height?: number } | null;
+        audio?: { trackNumber?: number; codecLabel?: string; languageCode?: string } | null;
+        audioWarning?: string | null;
+        error?: string | null;
+      };
+      if (!res.ok || !data.supported) {
+        const reason = data.error || `MKV translator could not prepare this stream (HTTP ${res.status}).`;
+        setMkvTranslatorStatus({ loading: false, error: reason });
+        setMkvTranslatorEnabled(false);
+        setIosUnsupportedMkv(true);
+        setHudVisible(true);
+        return;
+      }
+      const audioLabel = data.audio
+        ? `${data.audio.codecLabel || 'Audio'}${data.audio.languageCode && data.audio.languageCode !== 'und' ? ` (${data.audio.languageCode.toUpperCase()})` : ''}`
+        : 'Video only';
+      setMkvTranslatorStatus({
+        loading: false,
+        videoFourcc: data.video?.fourcc,
+        audioLabel,
+        warning: data.audioWarning || undefined,
+      });
+      if (data.audioWarning) {
+        showToast(data.audioWarning, 'info');
+      }
+      if (videoRef.current && videoRef.current.currentTime > 1) {
+        pendingSeekRef.current = videoRef.current.currentTime;
+      }
+      setIosUnsupportedMkv(false);
+      setErrorMsg(null);
+      setMkvTranslatorEnabled(true);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : 'Failed to connect to MKV translator.';
+      setMkvTranslatorStatus({ loading: false, error: reason });
+      setMkvTranslatorEnabled(false);
+      setIosUnsupportedMkv(true);
+      setHudVisible(true);
+    }
+  }, [resolvedDirectUrl, rawStreamUrl, activeStream?.headers, selectedContainerAudioTrack, showToast]);
 
   // Reset and probe MKV/MP4 container audio tracks whenever the raw stream URL changes
   useEffect(() => {
@@ -201,6 +290,8 @@ export function PlayerPage() {
     setContainerType('unknown');
     setTracksProbeNote(null);
     setResolvedDirectUrl(null);
+    setMkvTranslatorEnabled(false);
+    setMkvTranslatorStatus(null);
     if (!rawStreamUrl || /\.m3u8($|\?)/i.test(rawStreamUrl)) {
       setTracksLoading(false);
       return;
@@ -504,7 +595,11 @@ export function PlayerPage() {
       }
     };
 
-    if (isHls && Hls.isSupported()) {
+    const isMkvTranslated = resolvedPlayUrl.startsWith('/api/mkv/playlist.m3u8');
+    const prefersNativeHls = Boolean(video.canPlayType('application/vnd.apple.mpegurl'));
+    const useHlsJs = isHls && Hls.isSupported() && !(isMkvTranslated && prefersNativeHls);
+
+    if (useHlsJs) {
       const hls = new Hls({ enableWorker: true, lowLatencyMode: false });
       hlsRef.current = hls;
       hls.loadSource(resolvedPlayUrl);
@@ -529,6 +624,17 @@ export function PlayerPage() {
       hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, syncHlsTracks);
       hls.on(Hls.Events.ERROR, (_evt, data) => {
         if (data.fatal) {
+          if (isMkvTranslated) {
+            setBuffering(false);
+            setMkvTranslatorEnabled(false);
+            setMkvTranslatorStatus({
+              loading: false,
+              error: `MKV Translator playback failed (${data.details}). Try an external player or another source.`,
+            });
+            setIosUnsupportedMkv(true);
+            setHudVisible(true);
+            return;
+          }
           if (!usingProxy) {
             setUsingProxy(true);
           } else {
@@ -546,11 +652,22 @@ export function PlayerPage() {
         applyResumeAndPlay();
       };
       const onErr = () => {
+        if (isMkvTranslated) {
+          setBuffering(false);
+          setMkvTranslatorEnabled(false);
+          setMkvTranslatorStatus({
+            loading: false,
+            error: 'Safari could not decode the translated MKV segments (likely an unsupported video profile or corrupted cluster). Try an external player or MP4/HLS source.',
+          });
+          setIosUnsupportedMkv(true);
+          setHudVisible(true);
+          return;
+        }
         const looksMkv =
           containerType === 'mkv' ||
           /\.mkv($|\?)/i.test(resolvedDirectUrl || rawStreamUrl) ||
           /\bmkv\b/i.test(`${activeStream?.name || ''} ${activeStream?.description || ''}`);
-        if (isAppleMobile && looksMkv) {
+        if (isAppleSafari && looksMkv) {
           setBuffering(false);
           setIosUnsupportedMkv(true);
           setHudVisible(true);
@@ -560,7 +677,7 @@ export function PlayerPage() {
           setUsingProxy(true);
         } else {
           setBuffering(false);
-          if (isAppleMobile) {
+          if (isAppleSafari) {
             setIosUnsupportedMkv(true);
             setHudVisible(true);
           } else {
@@ -571,7 +688,7 @@ export function PlayerPage() {
       const stallTimer = window.setTimeout(() => {
         if (video.readyState === 0 && !playStarted) {
           setBuffering(false);
-          if (isAppleMobile) {
+          if (isAppleSafari && !isMkvTranslated) {
             setIosUnsupportedMkv(true);
             setHudVisible(true);
           } else {
@@ -891,19 +1008,25 @@ export function PlayerPage() {
     return pairs[0] || null;
   }, [introSegments, currentTime]);
 
-  // On iOS/iPadOS WebKit, native <video> cannot demux MKV containers; surface instant external player / MP4 options
+  // On Apple Safari (iPhone, iPad, macOS Safari), native <video> cannot demux MKV containers;
+  // either auto-enable the MKV -> Safari HLS translator (if user opted in) or surface the notice popup.
   useEffect(() => {
-    if (!isAppleMobile || containerType !== 'mkv') return;
+    if (!isAppleSafari || containerType !== 'mkv' || mkvTranslatorEnabled) return;
+    if (mkvTranslatorStatus?.loading || mkvTranslatorStatus?.error) return;
     const v = videoRef.current;
     if (v && v.readyState >= 2) return;
     if (v && v.canPlayType('video/x-matroska')) return;
+    if (autoMkvTranslator) {
+      void enableMkvTranslator();
+      return;
+    }
     setBuffering(false);
     setIosUnsupportedMkv(true);
     setHudVisible(true);
-  }, [isAppleMobile, containerType]);
+  }, [isAppleSafari, containerType, mkvTranslatorEnabled, mkvTranslatorStatus, autoMkvTranslator, enableMkvTranslator]);
 
   const iosCompatibleFallbackStream = useMemo(() => {
-    if (!isAppleMobile || streams.length <= 1) return null;
+    if (!isAppleSafari || streams.length <= 1) return null;
     return (
       streams.find((s) => {
         if (!s.url || s.url === rawStreamUrl) return false;
@@ -911,7 +1034,7 @@ export function PlayerPage() {
         return s.badges.isHls || /\.mp4($|\?)|\.m4v($|\?)|\.m3u8($|\?)|\bmp4\b|\bhls\b/.test(text);
       }) || null
     );
-  }, [isAppleMobile, streams, rawStreamUrl]);
+  }, [isAppleSafari, streams, rawStreamUrl]);
 
   const externalPlayerUrl = resolvedDirectUrl || rawStreamUrl;
   const externalPlayerLinks = useMemo(
@@ -1126,22 +1249,108 @@ export function PlayerPage() {
           onClick={(e) => e.stopPropagation()}
         >
           {iosUnsupportedMkv ? (
-            <div className="nuvio-card" style={{ padding: 22, maxWidth: 460, width: '100%' }}>
-              <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 8 }}>
-                {containerType === 'mkv' ? 'MKV Stream on iPhone / iPad' : 'iOS / iPadOS Playback Notice'}
-              </div>
-              <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 16, lineHeight: 1.45 }}>
+            <div className="nuvio-card" style={{ padding: 22, maxWidth: 480, width: '100%' }}>
+              <div style={{ fontSize: 16.5, fontWeight: 700, marginBottom: 8 }}>
                 {containerType === 'mkv'
-                  ? 'Apple Safari on iPhone and iPad cannot natively decode MKV containers in the browser. Open this exact stream in an iOS player (with all audio tracks & subtitles) or switch to an MP4/HLS source.'
-                  : 'Safari on iPhone/iPad could not decode this stream in-browser (likely MKV or an unsupported codec). Open it directly in an iOS player or switch sources.'}
+                  ? isAppleMobile
+                    ? 'MKV Stream on iPhone / iPad'
+                    : 'MKV Stream on Apple Safari'
+                  : isAppleMobile
+                    ? 'iOS / iPadOS Playback Notice'
+                    : 'Apple Safari Playback Notice'}
               </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center', marginBottom: 14 }}>
+              <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 14, lineHeight: 1.48 }}>
+                {containerType === 'mkv'
+                  ? 'Apple Safari cannot natively play MKV containers. Enable the built-in MKV Translator below to convert this stream on the fly into Apple HLS (fMP4) right inside Safari, or open it in an external player.'
+                  : 'Safari could not natively decode this stream (likely an MKV container). Enable the built-in MKV Translator below to remux it into Apple HLS (fMP4), or open it in an external player.'}
+              </div>
+
+              {/* Built-in MKV -> Safari HLS Translator controls */}
+              <div
+                style={{
+                  padding: 14,
+                  borderRadius: 14,
+                  background: 'rgba(255,255,255,0.06)',
+                  border: '1px solid rgba(255,255,255,0.12)',
+                  marginBottom: 14,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+              >
+                <button
+                  type="button"
+                  className="nuvio-btn nuvio-btn-primary"
+                  disabled={Boolean(mkvTranslatorStatus?.loading)}
+                  style={{
+                    width: '100%',
+                    justifyContent: 'center',
+                    gap: 8,
+                    padding: '10px 16px',
+                    fontSize: 13.5,
+                    fontWeight: 700,
+                  }}
+                  onClick={() => void enableMkvTranslator()}
+                >
+                  {mkvTranslatorStatus?.loading ? (
+                    <>
+                      <Loader2 size={16} className="spin" />
+                      Translating MKV to Apple HLS…
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles size={16} />
+                      Enable MKV → Safari Translator
+                    </>
+                  )}
+                </button>
+                <div style={{ fontSize: 11.5, color: 'rgba(255,255,255,0.68)', lineHeight: 1.4 }}>
+                  Remuxes H.264/HEVC + AAC/E-AC-3/AC-3/FLAC on the fly into Safari-native HLS fMP4 with full seeking &amp; audio track switching.
+                </div>
+                <label
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 8,
+                    fontSize: 12.5,
+                    color: 'rgba(255,255,255,0.88)',
+                    cursor: 'pointer',
+                    userSelect: 'none',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={autoMkvTranslator}
+                    onChange={(e) => setAutoMkvTranslatorPref(e.target.checked)}
+                    style={{ width: 15, height: 15, accentColor: 'var(--accent)', cursor: 'pointer' }}
+                  />
+                  Always auto-translate MKV on Apple devices
+                </label>
+                {mkvTranslatorStatus?.error && (
+                  <div
+                    style={{
+                      fontSize: 12,
+                      color: '#FCD34D',
+                      background: 'rgba(245,158,11,0.12)',
+                      border: '1px solid rgba(245,158,11,0.32)',
+                      borderRadius: 10,
+                      padding: '8px 10px',
+                      lineHeight: 1.4,
+                    }}
+                  >
+                    {mkvTranslatorStatus.error}
+                  </div>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center', marginBottom: 12 }}>
                 {externalPlayerLinks.map((ext) => (
                   <a
                     key={ext.label}
                     href={ext.href}
-                    className="nuvio-btn nuvio-btn-primary"
-                    style={{ fontSize: 13, padding: '8px 14px', textDecoration: 'none' }}
+                    className="nuvio-btn nuvio-btn-glass"
+                    style={{ fontSize: 12.5, padding: '7px 12px', textDecoration: 'none' }}
                   >
                     Open in {ext.label}
                   </a>
@@ -1154,6 +1363,7 @@ export function PlayerPage() {
                     className="nuvio-btn nuvio-btn-glass"
                     onClick={() => {
                       setIosUnsupportedMkv(false);
+                      setMkvTranslatorEnabled(false);
                       setActiveStream(iosCompatibleFallbackStream);
                       setRawStreamUrl(iosCompatibleFallbackStream.url!);
                       setUsingProxy(false);
@@ -1215,7 +1425,7 @@ export function PlayerPage() {
                 setNeedsTapToPlay(false);
                 if (videoRef.current) {
                   void videoRef.current.play().catch(() => {
-                    if (isAppleMobile) setIosUnsupportedMkv(true);
+                    if (isAppleSafari && !mkvTranslatorEnabled) setIosUnsupportedMkv(true);
                   });
                 }
               }}
@@ -1532,6 +1742,7 @@ export function PlayerPage() {
                         | (HTMLVideoElement & { audioTracks?: ArrayLike<{ enabled: boolean }> })
                         | null;
                       if (
+                        !mkvTranslatorEnabled &&
                         videoEl?.audioTracks &&
                         videoEl.audioTracks.length === containerAudioTracks.length &&
                         videoEl.audioTracks.length > 1
@@ -1915,7 +2126,13 @@ export function PlayerPage() {
                 </div>
                 <div>
                   <div className="player-info-stat-label">Transport</div>
-                  <div className="player-info-stat-val">{usingProxy ? 'Edge Proxy' : 'Direct HTTPS'}</div>
+                  <div className="player-info-stat-val">
+                    {mkvTranslatorEnabled
+                      ? `MKV → HLS Translator${mkvTranslatorStatus?.videoFourcc ? ` (${mkvTranslatorStatus.videoFourcc})` : ''}`
+                      : usingProxy
+                        ? 'Edge Proxy'
+                        : 'Direct HTTPS'}
+                  </div>
                 </div>
               </div>
             </div>
@@ -1979,6 +2196,53 @@ export function PlayerPage() {
                 </div>
               </div>
             </div>
+
+            {(containerType === 'mkv' || mkvTranslatorEnabled) && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 2 }}>
+                <button
+                  type="button"
+                  className="player-drawer-pill-btn"
+                  disabled={Boolean(mkvTranslatorStatus?.loading)}
+                  style={{
+                    fontSize: 12,
+                    borderColor: mkvTranslatorEnabled ? 'rgba(52,211,153,0.55)' : undefined,
+                    color: mkvTranslatorEnabled ? '#34D399' : undefined,
+                  }}
+                  onClick={() => {
+                    if (mkvTranslatorEnabled) {
+                      if (videoRef.current && videoRef.current.currentTime > 1) {
+                        pendingSeekRef.current = videoRef.current.currentTime;
+                      }
+                      setMkvTranslatorEnabled(false);
+                      showToast('MKV → Safari Translator disabled', 'info');
+                    } else {
+                      void enableMkvTranslator();
+                    }
+                  }}
+                >
+                  {mkvTranslatorStatus?.loading
+                    ? 'Enabling MKV Translator…'
+                    : mkvTranslatorEnabled
+                      ? 'MKV → Safari Translator: ON'
+                      : 'Enable MKV → Safari Translator'}
+                </button>
+                <button
+                  type="button"
+                  className="player-drawer-pill-btn"
+                  style={{ fontSize: 12 }}
+                  onClick={() => {
+                    const next = !autoMkvTranslator;
+                    setAutoMkvTranslatorPref(next);
+                    showToast(
+                      next ? 'Auto-translate MKV on Apple devices enabled' : 'Auto-translate MKV on Apple devices disabled',
+                      'info',
+                    );
+                  }}
+                >
+                  Auto-Translate MKV: {autoMkvTranslator ? 'ON' : 'OFF'}
+                </button>
+              </div>
+            )}
 
             {externalPlayerLinks.length > 0 && (
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 2 }}>
