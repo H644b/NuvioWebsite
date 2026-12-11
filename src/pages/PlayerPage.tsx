@@ -10,11 +10,11 @@ import {
   addonSupportsResource,
   buildStreamProxyUrl,
   buildSubtitleProxyUrl,
-  buildTracksUrl,
   fetchMetaFromAddons,
   fetchStreamsFromAddon,
   fetchSubtitlesFromAddons,
 } from '../lib/addons';
+import { parseMkvTracks, parseMp4Tracks } from '../../worker/tracks';
 import {
   computePartyCorrection,
   createWatchParty,
@@ -125,6 +125,8 @@ export function PlayerPage() {
   >([]);
   const [containerType, setContainerType] = useState<'mkv' | 'mp4' | 'unknown'>('unknown');
   const [tracksLoading, setTracksLoading] = useState(false);
+  const [tracksProbeNote, setTracksProbeNote] = useState<string | null>(null);
+  const [resolvedDirectUrl, setResolvedDirectUrl] = useState<string | null>(null);
   const [selectedContainerAudioTrack, setSelectedContainerAudioTrack] = useState<number | null>(null);
   const [nativeAudioTracks, setNativeAudioTracks] = useState<
     Array<{ index: number; id: string; label: string; language: string; enabled: boolean }>
@@ -141,11 +143,12 @@ export function PlayerPage() {
 
   const resolvedPlayUrl = useMemo(() => {
     if (!rawStreamUrl) return '';
+    const effectiveUrl = selectedContainerAudioTrack !== null && resolvedDirectUrl ? resolvedDirectUrl : rawStreamUrl;
     if (usingProxy || selectedContainerAudioTrack !== null || /\.m3u8($|\?)/i.test(rawStreamUrl)) {
-      return buildStreamProxyUrl(rawStreamUrl, activeStream?.headers, selectedContainerAudioTrack ?? undefined);
+      return buildStreamProxyUrl(effectiveUrl, activeStream?.headers, selectedContainerAudioTrack ?? undefined);
     }
     return rawStreamUrl;
-  }, [rawStreamUrl, usingProxy, activeStream?.headers, selectedContainerAudioTrack]);
+  }, [rawStreamUrl, resolvedDirectUrl, usingProxy, activeStream?.headers, selectedContainerAudioTrack]);
 
   // Reset and probe MKV/MP4 container audio tracks whenever the raw stream URL changes
   useEffect(() => {
@@ -153,38 +156,151 @@ export function PlayerPage() {
     setContainerAudioTracks([]);
     setNativeAudioTracks([]);
     setContainerType('unknown');
+    setTracksProbeNote(null);
+    setResolvedDirectUrl(null);
     if (!rawStreamUrl || /\.m3u8($|\?)/i.test(rawStreamUrl)) {
       setTracksLoading(false);
       return;
     }
     let cancelled = false;
     setTracksLoading(true);
-    const probeUrl = buildTracksUrl(rawStreamUrl, activeStream?.headers);
-    fetch(probeUrl)
-      .then((res) => (res.ok ? res.json() : null))
-      .then(
-        (
-          data: {
-            container?: 'mkv' | 'mp4' | 'unknown';
-            audioTracks?: Array<{
-              trackNumber: number;
-              language: string;
-              languageCode: string;
-              name: string;
-              codecLabel: string;
-              channels?: number;
-              isDefault: boolean;
-              browserSupported: boolean;
-            }>;
-          } | null,
-        ) => {
-          if (cancelled || !data) return;
-          setContainerType(data.container || 'unknown');
-          if (Array.isArray(data.audioTracks) && data.audioTracks.length > 0) {
-            setContainerAudioTracks(data.audioTracks);
+
+    const probeDirectInBrowser = async (): Promise<{
+      container: 'mkv' | 'mp4' | 'unknown';
+      audioTracks: Array<{
+        trackNumber: number;
+        language: string;
+        languageCode: string;
+        name: string;
+        codecLabel: string;
+        channels?: number;
+        isDefault: boolean;
+        browserSupported: boolean;
+      }>;
+      directUrl?: string;
+    } | null> => {
+      try {
+        const res = await fetch(rawStreamUrl, {
+          method: 'GET',
+          headers: { Range: 'bytes=0-262143' },
+          mode: 'cors',
+          redirect: 'follow',
+        });
+        if (!res.ok) return null;
+        const finalUrl = res.url || rawStreamUrl;
+        if (finalUrl.toLowerCase().includes('slate.')) return null;
+
+        const cr = res.headers.get('Content-Range');
+        let totalSize: number | null = null;
+        if (cr) {
+          const m = cr.match(/bytes\s+\d+-\d+\/(\d+)/i);
+          if (m) totalSize = Number(m[1]);
+        }
+        const headBytes = new Uint8Array(await res.arrayBuffer());
+        let parsed = parseMkvTracks(headBytes, 0);
+        if (parsed && parsed.audioTracks.length === 0 && parsed.seekTracksOffset && parsed.seekTracksOffset > 0) {
+          const fetchLen = Math.min(262_144, Math.max(65_536, (parsed.seekTracksSize || 65_536) + 4096));
+          const r2 = await fetch(finalUrl, {
+            method: 'GET',
+            headers: { Range: `bytes=${parsed.seekTracksOffset}-${parsed.seekTracksOffset + fetchLen - 1}` },
+            mode: 'cors',
+          });
+          if (r2.ok) {
+            const tailParsed = parseMkvTracks(new Uint8Array(await r2.arrayBuffer()), parsed.seekTracksOffset);
+            if (tailParsed && tailParsed.audioTracks.length > 0) parsed = tailParsed;
           }
-        },
-      )
+        }
+        if (!parsed) {
+          parsed = parseMp4Tracks(headBytes, 0);
+          if (parsed && parsed.moovOffset !== undefined && parsed.moovSize && parsed.moovSize <= 8 * 1024 * 1024) {
+            const r2 = await fetch(finalUrl, {
+              method: 'GET',
+              headers: { Range: `bytes=${parsed.moovOffset}-${parsed.moovOffset + parsed.moovSize - 1}` },
+              mode: 'cors',
+            });
+            if (r2.ok) {
+              const fullParsed = parseMp4Tracks(new Uint8Array(await r2.arrayBuffer()), parsed.moovOffset);
+              if (fullParsed && fullParsed.audioTracks.length >= parsed.audioTracks.length) parsed = fullParsed;
+            }
+          } else if (!parsed && totalSize && totalSize > 262_144) {
+            const tailStart = Math.max(0, totalSize - 524_288);
+            const r2 = await fetch(finalUrl, {
+              method: 'GET',
+              headers: { Range: `bytes=${tailStart}-${totalSize - 1}` },
+              mode: 'cors',
+            });
+            if (r2.ok) {
+              parsed = parseMp4Tracks(new Uint8Array(await r2.arrayBuffer()), tailStart);
+            }
+          }
+        }
+        if (parsed && parsed.audioTracks.length > 0) {
+          return {
+            container: parsed.container,
+            audioTracks: parsed.audioTracks.map((t) => ({
+              trackNumber: t.trackNumber,
+              language: t.language,
+              languageCode: t.languageCode,
+              name: t.name,
+              codecLabel: t.codecLabel,
+              channels: t.channels,
+              isDefault: t.isDefault,
+              browserSupported: t.browserSupported,
+            })),
+            directUrl: finalUrl,
+          };
+        }
+        return null;
+      } catch {
+        return null;
+      }
+    };
+
+    const runProbe = async () => {
+      const direct = await probeDirectInBrowser();
+      if (cancelled) return;
+      if (direct && direct.audioTracks.length > 0) {
+        setContainerType(direct.container);
+        setContainerAudioTracks(direct.audioTracks);
+        if (direct.directUrl) setResolvedDirectUrl(direct.directUrl);
+        return;
+      }
+
+      const res = await fetch('/api/tracks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: rawStreamUrl, headers: activeStream?.headers }),
+      });
+      if (!res.ok || cancelled) return;
+      const data = (await res.json()) as {
+        container?: 'mkv' | 'mp4' | 'unknown';
+        resolvedHost?: string;
+        slateTitle?: string;
+        slateBody?: string;
+        error?: string;
+        audioTracks?: Array<{
+          trackNumber: number;
+          language: string;
+          languageCode: string;
+          name: string;
+          codecLabel: string;
+          channels?: number;
+          isDefault: boolean;
+          browserSupported: boolean;
+        }>;
+      };
+      if (cancelled || !data) return;
+      setContainerType(data.container || 'unknown');
+      if (Array.isArray(data.audioTracks) && data.audioTracks.length > 0) {
+        setContainerAudioTracks(data.audioTracks);
+      } else if (data.slateTitle || data.slateBody) {
+        setTracksProbeNote(`${data.slateTitle || 'Stream resolver notice'}: ${data.slateBody || ''}`.trim());
+      } else if (data.error) {
+        setTracksProbeNote(data.error);
+      }
+    };
+
+    void runProbe()
       .catch(() => undefined)
       .finally(() => {
         if (!cancelled) setTracksLoading(false);
@@ -1249,11 +1365,27 @@ export function PlayerPage() {
                                 : t.channels
                                   ? `${t.channels}ch`
                                   : '';
+                        const normName = t.name.trim();
+                        const normLang = t.language.trim();
                         const titleText =
-                          t.name && t.name.toLowerCase() !== t.language.toLowerCase()
-                            ? `${t.language} · ${t.name}`
-                            : t.language || `Track ${t.trackNumber}`;
+                          normName && normLang && normName.toLowerCase().startsWith(normLang.toLowerCase())
+                            ? normName
+                            : normName && normName.toLowerCase() !== normLang.toLowerCase()
+                              ? `${normLang} · ${normName}`
+                              : normLang || `Track ${t.trackNumber}`;
                         const metaParts = [t.languageCode, t.codecLabel, chLabel].filter(Boolean);
+                        const runtimeSupported = (() => {
+                          if (t.browserSupported) return true;
+                          const v = videoRef.current;
+                          if (!v) return false;
+                          if (t.codecLabel === 'EAC3') {
+                            return Boolean(v.canPlayType('audio/mp4; codecs="ec-3"') || v.canPlayType('audio/eac3'));
+                          }
+                          if (t.codecLabel === 'AC3') {
+                            return Boolean(v.canPlayType('audio/mp4; codecs="ac-3"') || v.canPlayType('audio/ac3'));
+                          }
+                          return false;
+                        })();
                         return (
                           <button
                             key={t.trackNumber}
@@ -1304,7 +1436,7 @@ export function PlayerPage() {
                             </div>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11, opacity: 0.82 }}>
                               <span>{metaParts.join(' · ')}</span>
-                              {!t.browserSupported && (
+                              {!runtimeSupported && (
                                 <span style={{ color: isActive ? 'inherit' : '#FBBF24', fontWeight: 600 }}>
                                   Browser codec limited
                                 </span>
@@ -1354,11 +1486,16 @@ export function PlayerPage() {
                   ) : tracksLoading ? (
                     <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>Inspecting stream audio tracks…</div>
                   ) : (
-                    <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
-                      Default audio track active.
-                      {activeStream?.badges?.languages && activeStream.badges.languages.length > 0
-                        ? ` Source metadata: ${activeStream.badges.languages.join(' / ')}.`
-                        : ''}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 13, color: 'var(--text-muted)' }}>
+                      <div>
+                        Default audio track active.
+                        {activeStream?.badges?.languages && activeStream.badges.languages.length > 0
+                          ? ` Source metadata: ${activeStream.badges.languages.join(' / ')}.`
+                          : ''}
+                      </div>
+                      {tracksProbeNote && (
+                        <div style={{ fontSize: 12, color: '#FBBF24', lineHeight: 1.4 }}>{tracksProbeNote}</div>
+                      )}
                     </div>
                   )}
                 </>

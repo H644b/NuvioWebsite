@@ -21,8 +21,16 @@ const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges, Content-Type',
 };
 
+interface TrackProbeResult extends ParsedContainerTracks {
+  resolvedHost?: string;
+  contentType?: string;
+  totalSize?: number | null;
+  slateTitle?: string;
+  slateBody?: string;
+}
+
 const TRACKS_CACHE_TTL_MS = 5 * 60_000;
-const tracksCache = new Map<string, { expiresAt: number; data: ParsedContainerTracks }>();
+const tracksCache = new Map<string, { expiresAt: number; data: TrackProbeResult }>();
 
 function jsonResponse(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(data), {
@@ -50,18 +58,53 @@ async function fetchRangeBytes(
   customHeaders: Record<string, string>,
   start: number,
   end: number,
-): Promise<{ bytes: Uint8Array; totalSize: number | null; rangeStart: number }> {
+  clientUa?: string | null,
+): Promise<{
+  bytes: Uint8Array;
+  totalSize: number | null;
+  rangeStart: number;
+  finalUrl: string;
+  contentType: string;
+  slateTitle?: string;
+  slateBody?: string;
+}> {
   const upstreamHeaders = buildUpstreamHeaders(customHeaders, {
     Range: `bytes=${start}-${end}`,
     Accept: '*/*',
+    ...(clientUa ? { 'User-Agent': clientUa } : {}),
   });
-  const res = await fetch(targetUrl, {
-    method: 'GET',
-    headers: upstreamHeaders,
-    redirect: 'follow',
-  });
-  if (!res.ok) {
-    throw new Error(`Upstream range request failed (${res.status})`);
+
+  let currentUrl = targetUrl;
+  let res: Response | null = null;
+  for (let hop = 0; hop < 6; hop += 1) {
+    res = await fetch(currentUrl, {
+      method: 'GET',
+      headers: upstreamHeaders,
+      redirect: 'manual',
+    });
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('Location');
+      if (!loc) break;
+      const nextUrl = new URL(loc, currentUrl);
+      if (nextUrl.hostname.toLowerCase().includes('slate.')) {
+        return {
+          bytes: new Uint8Array(0),
+          totalSize: null,
+          rangeStart: start,
+          finalUrl: nextUrl.toString(),
+          contentType: 'video/mp4',
+          slateTitle: nextUrl.searchParams.get('title') || 'Stream slate error',
+          slateBody: nextUrl.searchParams.get('body') || 'Upstream redirected to an error slate.',
+        };
+      }
+      currentUrl = nextUrl.toString();
+      continue;
+    }
+    break;
+  }
+
+  if (!res || !res.ok) {
+    throw new Error(`Upstream range request failed (${res?.status ?? 'network'})`);
   }
   const cr = res.headers.get('Content-Range');
   let totalSize: number | null = null;
@@ -74,13 +117,20 @@ async function fetchRangeBytes(
     }
   }
   const ab = await res.arrayBuffer();
-  return { bytes: new Uint8Array(ab), totalSize, rangeStart };
+  return {
+    bytes: new Uint8Array(ab),
+    totalSize,
+    rangeStart,
+    finalUrl: currentUrl,
+    contentType: res.headers.get('Content-Type') || '',
+  };
 }
 
 async function resolveContainerTracks(
   targetUrl: string,
   encodedHeaders: string | null,
-): Promise<ParsedContainerTracks> {
+  clientUa?: string | null,
+): Promise<TrackProbeResult> {
   const cacheKey = `${targetUrl}|${encodedHeaders || ''}`;
   const cached = tracksCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
@@ -88,16 +138,41 @@ async function resolveContainerTracks(
   }
 
   const customHeaders = decodeCustomHeaders(encodedHeaders);
-  const head = await fetchRangeBytes(targetUrl, customHeaders, 0, 262_143);
+  const head = await fetchRangeBytes(targetUrl, customHeaders, 0, 262_143, clientUa);
+
+  const resolvedHost = (() => {
+    try {
+      return new URL(head.finalUrl).hostname;
+    } catch {
+      return undefined;
+    }
+  })();
+
+  if (head.slateTitle || head.slateBody) {
+    return {
+      container: 'unknown',
+      audioTracks: [],
+      subtitleTracks: [],
+      resolvedHost,
+      contentType: head.contentType,
+      totalSize: head.totalSize,
+      slateTitle: head.slateTitle,
+      slateBody: head.slateBody,
+    };
+  }
+
+  const directUrl = head.finalUrl || targetUrl;
 
   let parsed = parseMkvTracks(head.bytes, 0);
-  if (parsed && parsed.audioTracks.length === 0 && parsed.seekTracksOffset && parsed.seekTracksOffset > 260_000) {
+  if (parsed && parsed.audioTracks.length === 0 && parsed.seekTracksOffset !== undefined && parsed.seekTracksOffset > 0) {
     try {
+      const fetchLen = Math.min(262_144, Math.max(65_536, (parsed.seekTracksSize || 65_536) + 4096));
       const tail = await fetchRangeBytes(
-        targetUrl,
+        directUrl,
         customHeaders,
         parsed.seekTracksOffset,
-        parsed.seekTracksOffset + 65_535,
+        parsed.seekTracksOffset + fetchLen - 1,
+        clientUa,
       );
       const tailParsed = parseMkvTracks(tail.bytes, tail.rangeStart);
       if (tailParsed && tailParsed.audioTracks.length > 0) {
@@ -110,21 +185,55 @@ async function resolveContainerTracks(
 
   if (!parsed) {
     parsed = parseMp4Tracks(head.bytes, 0);
-    if (!parsed && head.totalSize && head.totalSize > 262_144) {
+    if (parsed && parsed.moovOffset !== undefined && parsed.moovSize && parsed.moovSize <= 8 * 1024 * 1024) {
       try {
-        const tailStart = Math.max(0, head.totalSize - 262_144);
-        const tail = await fetchRangeBytes(targetUrl, customHeaders, tailStart, head.totalSize - 1);
+        const fullMoov = await fetchRangeBytes(
+          directUrl,
+          customHeaders,
+          parsed.moovOffset,
+          parsed.moovOffset + parsed.moovSize - 1,
+          clientUa,
+        );
+        const reparsed = parseMp4Tracks(fullMoov.bytes, fullMoov.rangeStart);
+        if (reparsed && reparsed.audioTracks.length >= parsed.audioTracks.length) {
+          parsed = reparsed;
+        }
+      } catch {
+        // Keep initial partial parse
+      }
+    } else if (!parsed && head.totalSize && head.totalSize > 262_144) {
+      try {
+        const tailStart = Math.max(0, head.totalSize - 524_288);
+        const tail = await fetchRangeBytes(directUrl, customHeaders, tailStart, head.totalSize - 1, clientUa);
         parsed = parseMp4Tracks(tail.bytes, tail.rangeStart);
+        if (parsed && parsed.moovOffset !== undefined && parsed.moovSize && parsed.moovSize <= 8 * 1024 * 1024) {
+          const fullMoov = await fetchRangeBytes(
+            directUrl,
+            customHeaders,
+            parsed.moovOffset,
+            parsed.moovOffset + parsed.moovSize - 1,
+            clientUa,
+          );
+          const reparsed = parseMp4Tracks(fullMoov.bytes, fullMoov.rangeStart);
+          if (reparsed && reparsed.audioTracks.length >= parsed.audioTracks.length) {
+            parsed = reparsed;
+          }
+        }
       } catch {
         // Ignore EOF scan error
       }
     }
   }
 
-  const result: ParsedContainerTracks = parsed || {
-    container: 'unknown',
-    audioTracks: [],
-    subtitleTracks: [],
+  const result: TrackProbeResult = {
+    ...(parsed || {
+      container: 'unknown',
+      audioTracks: [],
+      subtitleTracks: [],
+    }),
+    resolvedHost,
+    contentType: head.contentType,
+    totalSize: head.totalSize,
   };
 
   if (tracksCache.size > 60) {
@@ -155,19 +264,46 @@ function createBytePatchTransform(rangeStart: number, patches: BytePatch[]): Tra
   });
 }
 
-async function handleTracks(url: URL): Promise<Response> {
-  const targetParam = url.searchParams.get('url');
-  const encodedHeaders = url.searchParams.get('h');
+async function handleTracks(request: Request, url: URL): Promise<Response> {
+  let targetParam = url.searchParams.get('url');
+  let encodedHeaders = url.searchParams.get('h');
+
+  if (request.method.toUpperCase() === 'POST') {
+    try {
+      const body = (await request.json()) as { url?: string; headers?: Record<string, string> };
+      if (typeof body?.url === 'string') targetParam = body.url;
+      if (body?.headers && typeof body.headers === 'object') {
+        const bytes = new TextEncoder().encode(JSON.stringify(body.headers));
+        let bin = '';
+        bytes.forEach((b) => {
+          bin += String.fromCharCode(b);
+        });
+        encodedHeaders = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      }
+    } catch {
+      return jsonResponse({ error: 'Invalid JSON body' }, 400);
+    }
+  }
+
   const validated = validateTargetUrl(targetParam);
   if (!validated.ok) {
     return jsonResponse({ error: validated.error }, validated.error.includes('not permitted') ? 403 : 400);
   }
 
   try {
-    const parsed = await resolveContainerTracks(validated.url.toString(), encodedHeaders);
+    const parsed = await resolveContainerTracks(
+      validated.url.toString(),
+      encodedHeaders,
+      request.headers.get('User-Agent'),
+    );
     return jsonResponse(
       {
         container: parsed.container,
+        resolvedHost: parsed.resolvedHost,
+        contentType: parsed.contentType,
+        totalSize: parsed.totalSize,
+        targetLen: validated.url.toString().length,
+        ...(parsed.slateTitle ? { slateTitle: parsed.slateTitle, slateBody: parsed.slateBody } : {}),
         audioTracks: parsed.audioTracks.map((t) => ({
           trackNumber: t.trackNumber,
           language: t.language,
@@ -189,7 +325,7 @@ async function handleTracks(url: URL): Promise<Response> {
         })),
       },
       200,
-      { 'Cache-Control': 'public, max-age=300' },
+      { 'Cache-Control': parsed.slateTitle ? 'no-store' : 'public, max-age=300' },
     );
   } catch (error) {
     return jsonResponse(
@@ -516,7 +652,7 @@ export default {
       }
 
       if (url.pathname === '/api/tracks') {
-        return handleTracks(url);
+        return handleTracks(request, url);
       }
 
       if (url.pathname === '/api/proxy') {

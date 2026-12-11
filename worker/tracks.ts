@@ -21,6 +21,9 @@ export interface ParsedContainerTracks {
   audioTracks: ContainerTrackInfo[];
   subtitleTracks: ContainerTrackInfo[];
   seekTracksOffset?: number;
+  seekTracksSize?: number;
+  moovOffset?: number;
+  moovSize?: number;
 }
 
 export interface BytePatch {
@@ -354,7 +357,17 @@ export function parseMkvTracks(buf: Uint8Array, baseOffset = 0): ParsedContainer
                 }
                 tPos = teEnd;
               }
+              normalizeDefaultFlags(audioTracks);
               return { container: 'mkv', audioTracks, subtitleTracks };
+            } else {
+              // Tracks element started in buffer but extends beyond buffer end
+              return {
+                container: 'mkv',
+                audioTracks,
+                subtitleTracks,
+                seekTracksOffset: baseOffset + pos,
+                seekTracksSize: childId.len + childSize.len + childSize.size,
+              };
             }
           } else if (childId.id === 0x1f43b675) {
             // Reached Cluster without seeing Tracks -> stop scanning Clusters
@@ -387,11 +400,23 @@ export function parseMkvTracks(buf: Uint8Array, baseOffset = 0): ParsedContainer
         }
         tPos = teEnd;
       }
+      normalizeDefaultFlags(audioTracks);
       return { container: 'mkv', audioTracks, subtitleTracks };
     }
   }
 
+  normalizeDefaultFlags(audioTracks);
   return { container: 'mkv', audioTracks, subtitleTracks, seekTracksOffset };
+}
+
+function normalizeDefaultFlags(tracks: ContainerTrackInfo[]): void {
+  let seenDefault = false;
+  for (const t of tracks) {
+    if (t.isDefault) {
+      if (seenDefault) t.isDefault = false;
+      else seenDefault = true;
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -429,6 +454,8 @@ export function parseMp4Tracks(buf: Uint8Array, baseOffset = 0): ParsedContainer
   // Find 'moov' signature box inside buffer
   let moovStart = -1;
   let moovEnd = -1;
+  let moovBoxOffset: number | undefined;
+  let moovBoxSize: number | undefined;
 
   if (baseOffset === 0) {
     const first = readBoxHeader(buf, 0, buf.length);
@@ -441,7 +468,9 @@ export function parseMp4Tracks(buf: Uint8Array, baseOffset = 0): ParsedContainer
     if (buf[i] === 0x6d && buf[i + 1] === 0x6f && buf[i + 2] === 0x6f && buf[i + 3] === 0x76) {
       const boxPos = i - 4;
       const box = readBoxHeader(buf, boxPos, buf.length);
-      if (box && box.type === 'moov' && boxPos + box.size <= buf.length + 1024 * 1024) {
+      if (box && box.type === 'moov' && box.size >= 16 && box.size <= 32 * 1024 * 1024) {
+        moovBoxOffset = baseOffset + boxPos;
+        moovBoxSize = box.size;
         moovStart = boxPos + box.headerLen;
         moovEnd = Math.min(buf.length, boxPos + box.size);
         break;
@@ -566,7 +595,13 @@ export function parseMp4Tracks(buf: Uint8Array, baseOffset = 0): ParsedContainer
     pos = boxEnd;
   }
 
-  return { container: 'mp4', audioTracks, subtitleTracks };
+  const truncated = moovBoxOffset !== undefined && moovBoxSize !== undefined && moovBoxOffset + moovBoxSize > baseOffset + buf.length;
+  return {
+    container: 'mp4',
+    audioTracks,
+    subtitleTracks,
+    ...(truncated ? { moovOffset: moovBoxOffset, moovSize: moovBoxSize } : {}),
+  };
 }
 
 export function computeAudioTrackPatches(
