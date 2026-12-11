@@ -42,6 +42,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, []);
 
   const isHome = location.pathname === '/';
+  const isDetails = location.pathname.startsWith('/details/');
   const isSettings = location.pathname.startsWith('/settings') || location.pathname.startsWith('/addons');
   const isTopBar = appearance.navLayout === 'TopBar';
   const compactTopBar =
@@ -51,7 +52,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="nuvio-shell">
-      {!isTopBar ? (
+      {!isDetails && (!isTopBar ? (
         <aside
           className={`nuvio-sidebar ${profileStackOpen ? 'expanded' : ''}`}
           aria-label="Primary navigation"
@@ -153,9 +154,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </button>
           </nav>
         </div>
-      )}
+      ))}
 
-      <main className={`nuvio-main ${isTopBar ? 'topbar-mode' : ''}`}>{children}</main>
+      <main className={`nuvio-main ${isTopBar || isDetails ? 'topbar-mode' : ''}`}>{children}</main>
 
       <nav className="nuvio-mobile-bar" aria-label="Mobile navigation">
         {PRIMARY_TABS.map(({ to, label, Icon }) => (

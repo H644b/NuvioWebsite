@@ -138,7 +138,39 @@ export interface MetaVideo {
   released?: string;
   firstAired?: string;
   rating?: string | number;
+  imdbRating?: string | number;
   runtime?: string | number;
+}
+
+export interface MetaAppExtrasCast {
+  id?: number;
+  name: string;
+  character?: string;
+  photo?: string;
+  profile_path?: string;
+  profilePath?: string;
+}
+
+export interface MetaSeasonInfo {
+  season_number?: number;
+  season?: number;
+  number?: number;
+  name?: string;
+  poster?: string;
+  poster_path?: string;
+}
+
+export interface MetaAppExtras {
+  cast?: MetaAppExtrasCast[];
+  directors?: MetaAppExtrasCast[];
+  writers?: MetaAppExtrasCast[];
+  certification?: string;
+  ageRating?: string;
+  seasonPosters?: Array<string | null>;
+  seasons?: MetaSeasonInfo[];
+  originCountry?: string | string[];
+  status?: string;
+  trailers?: Array<{ source?: string; ytId?: string; title?: string; name?: string; type?: string }>;
 }
 
 export interface MetaDetails extends MetaPreview {
@@ -148,17 +180,22 @@ export interface MetaDetails extends MetaPreview {
   director?: string[];
   writer?: string[];
   country?: string;
+  originCountry?: string | string[];
   awards?: string;
   status?: string;
-  trailers?: Array<{ source: string; type: string }>;
-  trailerStreams?: Array<{ title?: string; ytId?: string }>;
+  trailers?: Array<{ source: string; type?: string; title?: string; name?: string }>;
+  trailerStreams?: Array<{ title?: string; ytId?: string; type?: string }>;
   links?: Array<{ name: string; category: string; url: string }>;
   videos?: MetaVideo[];
+  seasons?: MetaSeasonInfo[];
+  seasonPosters?: Record<number, string> | Array<string | null>;
+  app_extras?: MetaAppExtras;
   castDetails?: Array<{
     id?: number;
     name: string;
     character?: string;
     profilePath?: string;
+    photo?: string;
   }>;
 }
 

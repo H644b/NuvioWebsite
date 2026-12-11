@@ -157,6 +157,182 @@ export async function fetchTmdbRecommendations(
   }));
 }
 
+export interface TmdbRichDetails {
+  tmdbId: number;
+  seasonPosters: Record<number, string>;
+  cast: Array<{
+    id?: number;
+    name: string;
+    character?: string;
+    photo?: string;
+  }>;
+  trailers: Array<{
+    ytId: string;
+    title: string;
+    type: string;
+  }>;
+  certification?: string;
+  originCountry?: string;
+  status?: string;
+  runtime?: string;
+  numberOfSeasons?: number;
+  recommendations: MetaPreview[];
+}
+
+export async function fetchTmdbRichDetails(
+  type: string,
+  imdbOrTmdbId: string,
+  tmdbIdHint?: number,
+  apiKey?: string,
+): Promise<TmdbRichDetails | null> {
+  let resolvedTmdbId = tmdbIdHint;
+  if (!resolvedTmdbId && imdbOrTmdbId.startsWith('tt')) {
+    const found = await tmdbFetch<{
+      disabled?: boolean;
+      movie_results?: Array<{ id: number }>;
+      tv_results?: Array<{ id: number }>;
+    }>(`find/${encodeURIComponent(imdbOrTmdbId)}?external_source=imdb_id`, apiKey);
+    if (!found || found.disabled) return null;
+    resolvedTmdbId = type === 'series' || type === 'anime' ? found.tv_results?.[0]?.id : found.movie_results?.[0]?.id;
+  } else if (!resolvedTmdbId && imdbOrTmdbId.startsWith('tmdb:')) {
+    resolvedTmdbId = Number(imdbOrTmdbId.slice('tmdb:'.length));
+  }
+
+  if (!resolvedTmdbId || !Number.isFinite(resolvedTmdbId)) return null;
+  const isSeries = type === 'series' || type === 'anime';
+  const tmdbType = isSeries ? 'tv' : 'movie';
+  const append = isSeries
+    ? 'credits,videos,content_ratings,recommendations'
+    : 'credits,videos,release_dates,recommendations';
+
+  const data = await tmdbFetch<{
+    disabled?: boolean;
+    id?: number;
+    status?: string;
+    runtime?: number;
+    episode_run_time?: number[];
+    number_of_seasons?: number;
+    origin_country?: string[];
+    production_countries?: Array<{ iso_3166_1?: string; name?: string }>;
+    seasons?: Array<{ season_number?: number; poster_path?: string }>;
+    credits?: {
+      cast?: Array<{
+        id?: number;
+        name: string;
+        character?: string;
+        profile_path?: string;
+      }>;
+    };
+    videos?: {
+      results?: Array<{
+        key?: string;
+        site?: string;
+        name?: string;
+        type?: string;
+        official?: boolean;
+      }>;
+    };
+    content_ratings?: {
+      results?: Array<{ iso_3166_1?: string; rating?: string }>;
+    };
+    release_dates?: {
+      results?: Array<{
+        iso_3166_1?: string;
+        release_dates?: Array<{ certification?: string }>;
+      }>;
+    };
+    recommendations?: {
+      results?: Array<{
+        id: number;
+        title?: string;
+        name?: string;
+        poster_path?: string;
+        backdrop_path?: string;
+        release_date?: string;
+        first_air_date?: string;
+        vote_average?: number;
+      }>;
+    };
+  }>(`${tmdbType}/${resolvedTmdbId}?append_to_response=${append}`, apiKey);
+
+  if (!data || data.disabled || !data.id) return null;
+
+  const seasonPosters: Record<number, string> = {};
+  for (const s of data.seasons || []) {
+    if (typeof s.season_number === 'number' && s.poster_path) {
+      seasonPosters[s.season_number] = `https://image.tmdb.org/t/p/w342${s.poster_path}`;
+    }
+  }
+
+  const cast = (data.credits?.cast || []).slice(0, 24).map((c) => ({
+    id: c.id,
+    name: c.name,
+    character: c.character,
+    photo: c.profile_path ? `https://image.tmdb.org/t/p/w300${c.profile_path}` : undefined,
+  }));
+
+  const trailers = (data.videos?.results || [])
+    .filter((v) => v.site === 'YouTube' && Boolean(v.key))
+    .map((v) => ({
+      ytId: v.key!,
+      title: v.name || 'Trailer',
+      type: v.type || 'Trailer',
+    }));
+
+  let certification: string | undefined;
+  if (isSeries) {
+    const us = data.content_ratings?.results?.find((r) => r.iso_3166_1 === 'US' && r.rating);
+    const anyR = data.content_ratings?.results?.find((r) => r.rating);
+    certification = us?.rating || anyR?.rating || undefined;
+  } else {
+    const us = data.release_dates?.results?.find((r) => r.iso_3166_1 === 'US');
+    const usCert = us?.release_dates?.find((rd) => rd.certification)?.certification;
+    const anyCert = data.release_dates?.results
+      ?.flatMap((r) => r.release_dates || [])
+      .find((rd) => rd.certification)?.certification;
+    certification = usCert || anyCert || undefined;
+  }
+
+  const countryNames = (data.production_countries || []).map((c) => c.name).filter(Boolean) as string[];
+  const originCountry =
+    countryNames.length > 0
+      ? countryNames.join(', ')
+      : data.origin_country && data.origin_country.length > 0
+        ? data.origin_country.join(', ')
+        : undefined;
+
+  const runtimeMinutes = data.runtime || data.episode_run_time?.[0];
+  let runtime: string | undefined;
+  if (runtimeMinutes && runtimeMinutes > 0) {
+    const h = Math.floor(runtimeMinutes / 60);
+    const m = runtimeMinutes % 60;
+    runtime = h > 0 ? (m > 0 ? `${h}h ${m}m` : `${h}h`) : `${m}m`;
+  }
+
+  const recommendations: MetaPreview[] = (data.recommendations?.results || []).slice(0, 16).map((r) => ({
+    id: `tmdb:${r.id}`,
+    type,
+    name: r.title || r.name || 'Untitled',
+    poster: r.poster_path ? `https://image.tmdb.org/t/p/w500${r.poster_path}` : undefined,
+    background: r.backdrop_path ? `https://image.tmdb.org/t/p/w1280${r.backdrop_path}` : undefined,
+    releaseInfo: (r.release_date || r.first_air_date || '').slice(0, 4),
+    imdbRating: r.vote_average ? Number(r.vote_average.toFixed(1)) : undefined,
+  }));
+
+  return {
+    tmdbId: data.id,
+    seasonPosters,
+    cast,
+    trailers,
+    certification,
+    originCountry,
+    status: data.status,
+    runtime,
+    numberOfSeasons: data.number_of_seasons,
+    recommendations,
+  };
+}
+
 export async function fetchSeriesEpisodeRatings(
   tmdbId?: number,
   imdbId?: string,

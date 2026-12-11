@@ -1,0 +1,780 @@
+.detail-page {
+  position: relative;
+  min-height: 100vh;
+  color: #f5f7f8;
+  padding-bottom: 96px;
+}
+
+/* Fixed full-bleed atmospheric backdrop spanning the entire overview */
+.detail-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  background: #0a0a0d;
+}
+
+.detail-backdrop-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 18%;
+  transform: scale(1.02);
+  transition: opacity 320ms ease;
+}
+
+.detail-backdrop-scrim-left {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(
+      90deg,
+      rgba(10, 10, 14, 0.86) 0%,
+      rgba(10, 10, 14, 0.68) 28%,
+      rgba(10, 10, 14, 0.34) 54%,
+      rgba(10, 10, 14, 0.12) 78%,
+      rgba(10, 10, 14, 0.08) 100%
+    ),
+    linear-gradient(
+      180deg,
+      rgba(10, 10, 14, 0.25) 0%,
+      rgba(10, 10, 14, 0.08) 38%,
+      rgba(10, 10, 14, 0.56) 76%,
+      rgba(10, 10, 14, 0.88) 100%
+    );
+}
+
+.detail-backdrop-scroll-dim {
+  position: absolute;
+  inset: 0;
+  background: rgba(12, 12, 16, 0.78);
+  transition: opacity 140ms linear;
+}
+
+/* Floating fixed top controls matching Nuvio Desktop */
+.detail-float-btn {
+  position: fixed;
+  top: 24px;
+  z-index: 35;
+  width: 44px;
+  height: 44px;
+  border-radius: 9999px;
+  background: rgba(24, 24, 28, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #f5f7f8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  transition: transform 150ms ease, background-color 150ms ease;
+}
+
+.detail-float-btn:hover {
+  background: rgba(44, 44, 52, 0.86);
+  transform: scale(1.05);
+}
+
+.detail-float-btn.left {
+  left: 28px;
+}
+
+.detail-float-btn.right {
+  right: 28px;
+}
+
+/* Foreground scrollable content */
+.detail-content {
+  position: relative;
+  z-index: 2;
+  padding: clamp(136px, 21vh, 210px) 32px 0;
+  max-width: 1720px;
+}
+
+/* Hero Column */
+.detail-hero {
+  max-width: 740px;
+  margin-bottom: 42px;
+}
+
+.detail-logo {
+  max-height: 134px;
+  max-width: min(440px, 78vw);
+  object-fit: contain;
+  object-position: left bottom;
+  margin-bottom: 18px;
+  display: block;
+  filter: drop-shadow(0 6px 24px rgba(0, 0, 0, 0.5));
+}
+
+.detail-title-fallback {
+  margin: 0 0 18px;
+  font-size: clamp(34px, 4.4vw, 52px);
+  line-height: 1.08;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+  text-shadow: 0 4px 20px rgba(0, 0, 0, 0.45);
+}
+
+.detail-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  font-size: 15px;
+  font-weight: 700;
+  color: #ffffff;
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.5);
+}
+
+.detail-cert-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: rgba(255, 255, 255, 0.88);
+  letter-spacing: 0.02em;
+}
+
+.detail-imdb {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #f5c518;
+  font-weight: 800;
+}
+
+.detail-imdb-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #f5c518;
+  color: #0b0b0c;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: -0.03em;
+  line-height: 1.25;
+}
+
+.detail-genres {
+  margin-top: 8px;
+  font-size: 14px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.62);
+}
+
+.detail-description-wrap {
+  margin-top: 14px;
+  max-width: 710px;
+}
+
+.detail-description {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.54;
+  color: rgba(255, 255, 255, 0.92);
+  text-shadow: 0 1px 12px rgba(0, 0, 0, 0.45);
+}
+
+.detail-description.clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.detail-show-more {
+  margin-top: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.62);
+  transition: color 140ms ease;
+}
+
+.detail-show-more:hover {
+  color: #ffffff;
+}
+
+/* Action Row — exact Desktop Play Pill + inline-expanding More Actions */
+.detail-action-row {
+  margin-top: 24px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 560px;
+}
+
+.detail-play-pill {
+  width: 458px;
+  max-width: calc(100vw - 130px);
+  height: 54px;
+  border-radius: 9999px;
+  background: #ffffff;
+  color: #0a0a0c;
+  font-size: 16px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  flex-shrink: 0;
+  transition: width 220ms cubic-bezier(0.2, 0.8, 0.2, 1), transform 140ms ease, background-color 140ms ease;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+}
+
+.detail-play-pill.compact {
+  width: 318px;
+}
+
+.detail-play-pill:hover {
+  background: #f0f2f5;
+  transform: scale(1.01);
+}
+
+.detail-circle-action {
+  width: 54px;
+  height: 54px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #f5f7f8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  transition: transform 150ms ease, background-color 160ms ease, color 160ms ease;
+}
+
+.detail-circle-action:hover {
+  background: rgba(255, 255, 255, 0.24);
+  transform: scale(1.05);
+}
+
+.detail-circle-action.active-accent {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: transparent;
+}
+
+.detail-circle-action.active-success {
+  background: rgba(52, 211, 153, 0.24);
+  color: #34d399;
+  border-color: rgba(52, 211, 153, 0.45);
+}
+
+.detail-circle-action.more-open {
+  background: #ffffff;
+  color: #0a0a0c;
+  border-color: #ffffff;
+}
+
+/* Section Headers */
+.detail-section {
+  margin-bottom: 38px;
+}
+
+.detail-section-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+
+.detail-section-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: #ffffff;
+}
+
+.detail-mode-pill {
+  padding: 5px 12px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.detail-mode-pill:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+.detail-mode-pill.active {
+  background: rgba(255, 255, 255, 0.2);
+  border-color: rgba(255, 255, 255, 0.45);
+  color: #ffffff;
+}
+
+/* Season Poster Cards */
+.detail-season-poster-card {
+  width: 146px;
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 9px;
+  text-align: center;
+  transition: transform 160ms ease;
+}
+
+.detail-season-poster-card:hover {
+  transform: translateY(-2px);
+}
+
+.detail-season-poster-frame {
+  position: relative;
+  width: 146px;
+  aspect-ratio: 2 / 3;
+  border-radius: 14px;
+  overflow: hidden;
+  background: rgba(22, 22, 28, 0.9);
+  border: 2px solid rgba(255, 255, 255, 0.1);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.detail-season-poster-card.active .detail-season-poster-frame {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent), 0 10px 26px rgba(0, 0, 0, 0.45);
+}
+
+.detail-season-poster-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.detail-season-poster-fallback-tag {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(8px);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.detail-season-poster-label {
+  font-size: 14px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.62);
+}
+
+.detail-season-poster-card.active .detail-season-poster-label {
+  color: #ffffff;
+  font-weight: 700;
+}
+
+/* Season Text Tabs (when toggled from Posters -> Text) */
+.detail-season-text-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+  margin-bottom: 16px;
+}
+
+.detail-season-text-btn {
+  padding: 10px 18px;
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.58);
+  background: transparent;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.detail-season-text-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.detail-season-text-btn.active {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  font-weight: 700;
+}
+
+/* Horizontal Full-Bleed Episode Overlay Cards (1:1 Desktop) */
+.detail-episode-card {
+  position: relative;
+  width: 390px;
+  height: 222px;
+  flex: 0 0 auto;
+  border-radius: 16px;
+  overflow: hidden;
+  background: #141419;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  cursor: pointer;
+  transition: transform 170ms ease, border-color 170ms ease, box-shadow 170ms ease;
+}
+
+.detail-episode-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(255, 255, 255, 0.28);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.52);
+}
+
+.detail-episode-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.detail-episode-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(0, 0, 0, 0.08) 0%,
+    rgba(0, 0, 0, 0.36) 36%,
+    rgba(0, 0, 0, 0.84) 76%,
+    rgba(0, 0, 0, 0.94) 100%
+  );
+}
+
+.detail-episode-watched-btn {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 4;
+  width: 30px;
+  height: 30px;
+  border-radius: 9999px;
+  background: rgba(0, 0, 0, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: rgba(255, 255, 255, 0.85);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 150ms ease, background-color 150ms ease, transform 150ms ease;
+}
+
+.detail-episode-card:hover .detail-episode-watched-btn,
+.detail-episode-watched-btn.watched {
+  opacity: 1;
+}
+
+.detail-episode-watched-btn.watched {
+  background: #22c55e;
+  border-color: transparent;
+  color: #06180d;
+}
+
+.detail-episode-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 5px;
+}
+
+.detail-ep-pill {
+  align-self: flex-start;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.62);
+  backdrop-filter: blur(6px);
+  font-size: 11px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.92);
+  letter-spacing: 0.02em;
+}
+
+.detail-ep-title {
+  font-size: 17px;
+  font-weight: 700;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.25;
+}
+
+.detail-ep-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.4;
+  color: rgba(255, 255, 255, 0.8);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.detail-ep-footer {
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.detail-ep-footer-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.detail-ep-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3.5px;
+  background: rgba(255, 255, 255, 0.2);
+  z-index: 4;
+}
+
+.detail-ep-progress-fill {
+  height: 100%;
+  background: var(--accent);
+}
+
+/* Cast Circular Headshots */
+.detail-cast-card {
+  width: 118px;
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+}
+
+.detail-cast-card.clickable {
+  cursor: pointer;
+}
+
+.detail-cast-avatar {
+  width: 106px;
+  height: 106px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 26px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.72);
+  transition: transform 160ms ease, border-color 160ms ease;
+}
+
+.detail-cast-card.clickable:hover .detail-cast-avatar {
+  transform: scale(1.04);
+  border-color: rgba(255, 255, 255, 0.35);
+}
+
+.detail-cast-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 18%;
+}
+
+.detail-cast-name {
+  width: 100%;
+  font-size: 14px;
+  font-weight: 600;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.detail-cast-role {
+  width: 100%;
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.54);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: -4px;
+}
+
+/* Trailers Section */
+.detail-trailer-filter {
+  position: relative;
+}
+
+.detail-trailer-select {
+  appearance: none;
+  padding: 6px 32px 6px 14px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.detail-trailer-card {
+  width: 292px;
+  flex: 0 0 auto;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.detail-trailer-thumb {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #141418;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.detail-trailer-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 200ms ease;
+}
+
+.detail-trailer-card:hover .detail-trailer-thumb img {
+  transform: scale(1.04);
+}
+
+.detail-trailer-play-badge {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.22);
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.detail-trailer-card:hover .detail-trailer-play-badge {
+  opacity: 1;
+}
+
+.detail-trailer-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Show Details / Movie Details Key-Value Table */
+.detail-info-table {
+  max-width: 760px;
+  display: flex;
+  flex-direction: column;
+}
+
+.detail-info-row {
+  display: grid;
+  grid-template-columns: 196px minmax(0, 1fr);
+  gap: 16px;
+  padding: 12px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.11);
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.detail-info-row:last-child {
+  border-bottom: none;
+}
+
+.detail-info-label {
+  color: rgba(255, 255, 255, 0.65);
+  font-weight: 500;
+}
+
+.detail-info-value {
+  color: #ffffff;
+  font-weight: 600;
+}
+
+@media (max-width: 768px) {
+  .detail-content {
+    padding: 112px 16px 0;
+  }
+
+  .detail-float-btn.left {
+    top: 14px;
+    left: 14px;
+  }
+
+  .detail-float-btn.right {
+    top: 14px;
+    right: 14px;
+  }
+
+  .detail-action-row {
+    flex-wrap: wrap;
+  }
+
+  .detail-play-pill,
+  .detail-play-pill.compact {
+    flex: 1;
+    min-width: 180px;
+    width: auto;
+  }
+
+  .detail-episode-card {
+    width: 310px;
+    height: 196px;
+  }
+
+  .detail-season-poster-card,
+  .detail-season-poster-frame {
+    width: 124px;
+  }
+
+  .detail-info-row {
+    grid-template-columns: 126px minmax(0, 1fr);
+  }
+}

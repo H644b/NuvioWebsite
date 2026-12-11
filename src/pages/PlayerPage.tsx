@@ -1,7 +1,20 @@
 import Hls from 'hls.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Check, Copy, Loader2, Send, SkipForward, Upload } from 'lucide-react';
+import {
+  Captions,
+  Check,
+  Cloud,
+  Copy,
+  Info,
+  Layers,
+  Loader2,
+  Send,
+  SkipForward,
+  Speaker,
+  Upload,
+  Users,
+} from 'lucide-react';
 import { NuvioPlayerSvgSprite } from '../components/icons/NuvioIcons';
 import { SubtitleOverlay } from '../components/player/SubtitleOverlay';
 import type { StreamPickerTarget } from '../components/streams/StreamPickerModal';
@@ -156,6 +169,10 @@ export function PlayerPage() {
   const [iosUnsupportedMkv, setIosUnsupportedMkv] = useState(false);
   const [sourceFormatFilter, setSourceFormatFilter] = useState<'ALL' | 'MP4_HLS' | 'MP4' | 'HLS' | 'MKV'>('ALL');
   const [sourceDualAudioOnly, setSourceDualAudioOnly] = useState(false);
+  const [reloadingSources, setReloadingSources] = useState(false);
+  const [subtitleLangFilter, setSubtitleLangFilter] = useState<string>('ALL');
+  const [episodeDrawerSeason, setEpisodeDrawerSeason] = useState<number>(navState?.target?.season ?? 1);
+  const [videoDims, setVideoDims] = useState<{ width: number; height: number } | null>(null);
   const isAppleMobile = useMemo(() => isAppleMobileBrowser(), []);
   const pendingSeekRef = useRef<number | null>(null);
 
@@ -902,20 +919,132 @@ export function PlayerPage() {
     [externalPlayerUrl],
   );
 
+  const episodeSeasons = useMemo(() => {
+    const set = new Set<number>();
+    for (const ep of seriesEpisodes) {
+      if (typeof ep.season === 'number') set.add(ep.season);
+    }
+    return Array.from(set).sort((a, b) => {
+      if (a === 0 && b !== 0) return 1;
+      if (b === 0 && a !== 0) return -1;
+      return a - b;
+    });
+  }, [seriesEpisodes]);
+
+  useEffect(() => {
+    if (typeof target?.season === 'number') {
+      setEpisodeDrawerSeason(target.season);
+    } else if (episodeSeasons.length > 0) {
+      setEpisodeDrawerSeason(episodeSeasons[0]);
+    }
+  }, [target?.season, episodeSeasons]);
+
+  const episodesInDrawerSeason = useMemo(() => {
+    if (episodeSeasons.length === 0) return seriesEpisodes;
+    return seriesEpisodes
+      .filter((ep) => ep.season === episodeDrawerSeason)
+      .sort((a, b) => (a.episode ?? a.number ?? 0) - (b.episode ?? b.number ?? 0));
+  }, [seriesEpisodes, episodeSeasons.length, episodeDrawerSeason]);
+
+  const subtitleLanguages = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const sub of subtitles) {
+      const lang = (sub.lang || 'Unknown').trim();
+      const label = lang.length <= 3 ? lang.toUpperCase() : lang;
+      counts.set(label, (counts.get(label) || 0) + 1);
+    }
+    return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
+  }, [subtitles]);
+
+  const filteredSubtitles = useMemo(() => {
+    if (subtitleLangFilter === 'ALL') return subtitles;
+    return subtitles.filter((sub) => {
+      const lang = (sub.lang || 'Unknown').trim();
+      const label = lang.length <= 3 ? lang.toUpperCase() : lang;
+      return label === subtitleLangFilter;
+    });
+  }, [subtitles, subtitleLangFilter]);
+
+  const activeSubtitleTrack = useMemo(
+    () => subtitles.find((s) => s.id === activeSubId) || null,
+    [subtitles, activeSubId],
+  );
+
+  const activeContainerAudioTrack = useMemo(
+    () => containerAudioTracks.find((t) => t.trackNumber === activeContainerAudioNumber) || containerAudioTracks[0] || null,
+    [containerAudioTracks, activeContainerAudioNumber],
+  );
+
+  const reloadStreamsForCurrentTarget = useCallback(async () => {
+    if (!target || reloadingSources) return;
+    setReloadingSources(true);
+    try {
+      const streamAddons = addons.filter(
+        (a) => a.enabled && addonSupportsResource(a.manifest, 'stream', target.contentType, target.videoId),
+      );
+      const found: NormalizedStream[] = [];
+      await Promise.all(
+        streamAddons.map(async (addon) => {
+          const list = await fetchStreamsFromAddon(addon, target.contentType, target.videoId).catch(() => []);
+          found.push(...list);
+        }),
+      );
+      if (found.length > 0) {
+        setStreams(found.sort((a, b) => b.qualityScore - a.qualityScore));
+        showToast(`Reloaded ${found.length} sources`, 'success');
+      } else {
+        showToast('No additional sources found', 'info');
+      }
+    } finally {
+      setReloadingSources(false);
+    }
+  }, [addons, reloadingSources, showToast, target]);
+
   if (!target) return null;
 
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
   const bufferedPct = duration > 0 ? Math.min(100, (bufferedEnd / duration) * 100) : 0;
+  const formattedSubtitleLine = target.subtitle
+    ? target.subtitle.replace(/\s*-\s*/g, ' • ').replace(/\s*—\s*/g, ' • ')
+    : undefined;
+
+  const SUB_COLOR_SWATCHES = ['#FFFFFF', '#FDE047', '#38BDF8', '#F87171', '#4ADE80', '#C084FC', '#FB923C', '#60A5FA', '#000000'];
+
+  const formatAudioDesktopTitle = (t: (typeof containerAudioTracks)[number]) => {
+    const chNum = t.channels === 8 ? '7.1' : t.channels === 6 ? '5.1' : t.channels === 2 ? '2.0' : t.channels ? `${t.channels}.0` : '';
+    const chWord = t.channels === 8 ? '7.1' : t.channels === 6 ? '5.1' : t.channels === 2 ? 'Stereo' : t.channels === 1 ? 'Mono' : '';
+    const codecPretty =
+      t.codecLabel === 'EAC3' ? 'E-AC-3' : t.codecLabel === 'AC3' ? 'AC-3' : t.codecLabel || '';
+    const detail = [chWord, codecPretty].filter(Boolean).join(', ');
+    const base = t.name && t.name.toLowerCase() !== t.language.toLowerCase()
+      ? t.name
+      : [t.language || `Track ${t.trackNumber}`, chNum].filter(Boolean).join(' ');
+    return detail ? `${base} (${detail})` : base;
+  };
+
+  const formatEpDrawerDate = (raw?: string) => {
+    if (!raw) return '';
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return '';
+    return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }).format(d);
+  };
 
   return (
     <div
       ref={containerRef}
-      className={`player ${!hudVisible && playing ? 'chrome-hidden' : ''}`}
+      className={`player ${!hudVisible && playing && !sidePanel ? 'chrome-hidden' : ''}`}
       onMouseMove={scheduleHideHud}
       onTouchStart={scheduleHideHud}
       onClick={() => {
-        if (sidePanel) setSidePanel(null);
-        else scheduleHideHud();
+        if (sidePanel) {
+          setSidePanel(null);
+        } else {
+          togglePlay();
+          scheduleHideHud();
+        }
+      }}
+      onDoubleClick={() => {
+        if (!sidePanel) toggleFullscreen();
       }}
     >
       <NuvioPlayerSvgSprite />
@@ -953,7 +1082,13 @@ export function PlayerPage() {
           }
         }}
         onLoadedMetadata={() => {
-          if (videoRef.current) setDuration(videoRef.current.duration || 0);
+          const v = videoRef.current;
+          if (v) {
+            setDuration(v.duration || 0);
+            if (v.videoWidth > 0 && v.videoHeight > 0) {
+              setVideoDims({ width: v.videoWidth, height: v.videoHeight });
+            }
+          }
         }}
         onEnded={() => {
           persistCurrentProgress();
@@ -1110,18 +1245,18 @@ export function PlayerPage() {
       <div className="top-gradient" />
       <div className="bottom-gradient" />
 
-      {/* Player Content Chrome matching controls.html */}
+      {/* 1:1 Nuvio Desktop Player Chrome */}
       <div className="content">
         <header className="header" onClick={(e) => e.stopPropagation()}>
           {activeParty && <span className="nuvio-badge nuvio-badge-accent">Party: {activeParty.code}</span>}
           <button
             type="button"
-            className="header-btn"
+            className={`header-btn ${sidePanel === 'party' ? 'active' : ''}`}
             aria-label="Watch Party"
             title="Watch Party"
             onClick={() => setSidePanel((p) => (p === 'party' ? null : 'party'))}
           >
-            <svg><use href="#icon-chat" /></svg>
+            <Users size={21} />
           </button>
           {document.pictureInPictureEnabled && (
             <button
@@ -1141,7 +1276,7 @@ export function PlayerPage() {
             type="button"
             className="header-btn"
             aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
-            title="Fullscreen"
+            title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
             onClick={toggleFullscreen}
           >
             <svg><use href={isFullscreen ? '#icon-fullscreen-exit' : '#icon-fullscreen'} /></svg>
@@ -1160,44 +1295,19 @@ export function PlayerPage() {
           </button>
         </header>
 
-        <div className="center-controls" onClick={(e) => e.stopPropagation()}>
-          <button
-            type="button"
-            className="center-btn side"
-            aria-label="Rewind 10 seconds"
-            onClick={() => seekTo(currentTime - 10)}
-          >
-            <svg><use href="#icon-replay10" /></svg>
-          </button>
-          <button
-            type="button"
-            className="center-btn play"
-            aria-label={playing ? 'Pause' : 'Play'}
-            onClick={togglePlay}
-          >
-            <svg><use href={playing ? '#icon-pause' : '#icon-play'} /></svg>
-          </button>
-          <button
-            type="button"
-            className="center-btn side"
-            aria-label="Forward 10 seconds"
-            onClick={() => seekTo(currentTime + 10)}
-          >
-            <svg><use href="#icon-forward10" /></svg>
-          </button>
-        </div>
-
         <section className="progress" onClick={(e) => e.stopPropagation()}>
-          <div className="metadata">
-            <div className="title">{target.title}</div>
-            {target.subtitle && <div className="episode">{target.subtitle}</div>}
-            {activeStream && (
-              <div className="meta-row">
-                <span className="stream-title">{activeStream.name}</span>
-                <span className="provider">{activeStream.addonName}</span>
-              </div>
-            )}
-          </div>
+          {sidePanel !== 'info' && (
+            <div className="metadata">
+              <div className="title">{target.title}</div>
+              {formattedSubtitleLine && <div className="episode">{formattedSubtitleLine}</div>}
+              {activeStream && (
+                <div className="meta-row">
+                  <span className="stream-title">{activeStream.name}</span>
+                  <span className="provider">{activeStream.addonName}</span>
+                </div>
+              )}
+            </div>
+          )}
 
           <input
             type="range"
@@ -1221,98 +1331,111 @@ export function PlayerPage() {
           />
 
           <div className="action-row">
-            <div className="action-pill">
+            <div className="desktop-controls-left no-scrollbar">
               <button
                 type="button"
-                className="action playback-action"
+                className="player-play-circle"
                 aria-label={playing ? 'Pause' : 'Play'}
+                title={playing ? 'Pause (Space)' : 'Play (Space)'}
                 onClick={togglePlay}
               >
                 <svg><use href={playing ? '#icon-pause' : '#icon-play'} /></svg>
-                <span>{playing ? 'Pause' : 'Play'}</span>
               </button>
 
               {nextEpisode && (
                 <button
                   type="button"
-                  className="action"
+                  className="player-icon-btn"
+                  aria-label="Next Episode"
+                  title="Next Episode"
                   onClick={() => void switchToEpisode(nextEpisode)}
                 >
                   <svg><use href="#icon-skip-next" /></svg>
-                  <span>Next</span>
                 </button>
               )}
 
               <button
                 type="button"
-                className="action"
-                onClick={() =>
-                  setFitMode((m) => (m === 'contain' ? 'cover' : m === 'cover' ? 'fill' : 'contain'))
-                }
+                className="player-icon-btn"
+                aria-label={`Aspect ratio: ${fitMode === 'contain' ? 'Fit' : fitMode === 'cover' ? 'Zoom' : 'Stretch'}`}
+                title={`Aspect: ${fitMode === 'contain' ? 'Fit' : fitMode === 'cover' ? 'Zoom' : 'Stretch'}`}
+                onClick={() => {
+                  const next = fitMode === 'contain' ? 'cover' : fitMode === 'cover' ? 'fill' : 'contain';
+                  setFitMode(next);
+                  showToast(`Aspect: ${next === 'contain' ? 'Fit' : next === 'cover' ? 'Zoom' : 'Stretch'}`, 'info');
+                }}
               >
                 <svg><use href="#icon-aspect" /></svg>
-                <span>{fitMode === 'contain' ? 'Fit' : fitMode === 'cover' ? 'Zoom' : 'Stretch'}</span>
               </button>
 
               <button
                 type="button"
-                className="action"
+                className="player-icon-btn"
+                aria-label={`Playback speed ${speed}x`}
+                title={`Speed: ${speed}x`}
                 onClick={() => {
                   const speeds = [0.5, 0.75, 1, 1.25, 1.5, 2];
                   const next = speeds[(speeds.indexOf(speed) + 1) % speeds.length];
                   setSpeed(next);
                   if (videoRef.current) videoRef.current.playbackRate = next;
+                  showToast(`Speed: ${next}x`, 'info');
                 }}
               >
                 <svg><use href="#icon-speed" /></svg>
-                <span>{speed}x</span>
+                {speed !== 1 && <span className="player-icon-badge">{speed}x</span>}
               </button>
 
               <button
                 type="button"
-                className="action"
+                className={`player-icon-btn ${sidePanel === 'subtitles' ? 'active' : ''}`}
+                aria-label="Subtitles"
+                title="Subtitles (C)"
                 onClick={() => setSidePanel((p) => (p === 'subtitles' ? null : 'subtitles'))}
               >
-                <svg><use href="#icon-subs" /></svg>
-                <span>Subs</span>
+                <Captions size={21} />
               </button>
 
               <button
                 type="button"
-                className="action"
+                className={`player-icon-btn ${sidePanel === 'audio' ? 'active' : ''}`}
+                aria-label={activeAudioBadge ? `Audio Tracks (${activeAudioBadge})` : 'Audio Tracks'}
+                title={activeAudioBadge ? `Audio: ${activeAudioBadge}` : 'Audio Tracks'}
                 onClick={() => setSidePanel((p) => (p === 'audio' ? null : 'audio'))}
               >
-                <svg><use href="#icon-audio" /></svg>
-                <span>{activeAudioBadge ? `Audio · ${activeAudioBadge}` : 'Audio'}</span>
+                <Speaker size={20} />
+                {activeAudioBadge && <span className="player-icon-badge">{activeAudioBadge}</span>}
               </button>
 
               <button
                 type="button"
-                className="action"
+                className={`player-icon-btn ${sidePanel === 'sources' ? 'active' : ''}`}
+                aria-label="Sources"
+                title="Sources"
                 onClick={() => setSidePanel((p) => (p === 'sources' ? null : 'sources'))}
               >
-                <svg><use href="#icon-source" /></svg>
-                <span>Sources</span>
+                <Cloud size={20} />
               </button>
 
-              {target.contentType === 'series' && seriesEpisodes.length > 0 && (
+              {(target.contentType === 'series' || target.contentType === 'anime') && seriesEpisodes.length > 0 && (
                 <button
                   type="button"
-                  className="action"
+                  className={`player-icon-btn ${sidePanel === 'episodes' ? 'active' : ''}`}
+                  aria-label="Episodes"
+                  title="Episodes"
                   onClick={() => setSidePanel((p) => (p === 'episodes' ? null : 'episodes'))}
                 >
-                  <svg><use href="#icon-episodes" /></svg>
-                  <span>Episodes</span>
+                  <Layers size={20} />
                 </button>
               )}
 
               <button
                 type="button"
-                className="action"
+                className={`player-icon-btn ${sidePanel === 'info' ? 'active' : ''}`}
+                aria-label="Stream Info"
+                title="Stream Info"
                 onClick={() => setSidePanel((p) => (p === 'info' ? null : 'info'))}
               >
-                <svg><use href="#icon-info" /></svg>
-                <span>Stream info</span>
+                <Info size={20} />
               </button>
             </div>
 
@@ -1357,57 +1480,590 @@ export function PlayerPage() {
         </section>
       </div>
 
-      {/* Exact .track-panel Modal Drawer */}
-      {sidePanel && (
-        <div className="track-panel-backdrop" onClick={() => setSidePanel(null)}>
-          <aside className="track-panel" onClick={(e) => e.stopPropagation()}>
-            <div className="track-header">
-              <span style={{ textTransform: 'capitalize' }}>
-                {sidePanel === 'info' ? 'Stream Info' : sidePanel === 'party' ? 'Watch Party' : sidePanel}
-              </span>
-              <button
-                type="button"
-                className="header-btn"
-                style={{ width: 32, height: 32 }}
-                aria-label="Close panel"
-                onClick={() => setSidePanel(null)}
-              >
-                <svg><use href="#icon-close" /></svg>
-              </button>
-            </div>
+      {/* 1:1 Desktop Full-Screen Audio Tracks Overlay */}
+      {sidePanel === 'audio' && (
+        <div className="player-fullscreen-overlay" onClick={() => setSidePanel(null)}>
+          <div className="audio-tracks-stack" onClick={(e) => e.stopPropagation()}>
+            <h2 className="player-overlay-heading">Audio Tracks</h2>
 
-            <div style={{ flex: 1, overflowY: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {sidePanel === 'sources' && (
-                <>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, paddingBottom: 6, borderBottom: '0.5px solid var(--border)' }}>
-                    {(
-                      [
-                        { id: 'ALL', label: 'All' },
-                        { id: 'MP4_HLS', label: 'MP4 & HLS' },
-                        { id: 'MP4', label: 'MP4' },
-                        { id: 'HLS', label: 'HLS' },
-                        { id: 'MKV', label: 'MKV' },
-                      ] as const
-                    ).map((f) => (
-                      <button
-                        key={f.id}
-                        type="button"
-                        className={`nuvio-pill ${sourceFormatFilter === f.id ? 'active' : ''}`}
-                        style={{ padding: '4px 10px', fontSize: 11 }}
-                        onClick={() => setSourceFormatFilter(f.id)}
-                      >
-                        {f.label}
-                      </button>
-                    ))}
+            {hlsAudioTracks.length > 0 ? (
+              hlsAudioTracks.map((t) => {
+                const isActive = activeAudioTrackId === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className={`audio-track-row ${isActive ? 'active' : ''}`}
+                    onClick={() => {
+                      setActiveAudioTrackId(t.id);
+                      if (hlsRef.current) hlsRef.current.audioTrack = t.id;
+                    }}
+                  >
+                    <div>
+                      <div className="audio-track-title">{t.name}</div>
+                      {t.lang && <div className="audio-track-sub">{t.lang}</div>}
+                    </div>
+                    {isActive && <Check size={22} />}
+                  </button>
+                );
+              })
+            ) : containerAudioTracks.length > 0 ? (
+              containerAudioTracks.map((t, idx) => {
+                const isActive = activeContainerAudioNumber === t.trackNumber;
+                const runtimeSupported = (() => {
+                  if (t.browserSupported) return true;
+                  const v = videoRef.current;
+                  if (!v) return false;
+                  if (t.codecLabel === 'EAC3') {
+                    return Boolean(v.canPlayType('audio/mp4; codecs="ec-3"') || v.canPlayType('audio/eac3'));
+                  }
+                  if (t.codecLabel === 'AC3') {
+                    return Boolean(v.canPlayType('audio/mp4; codecs="ac-3"') || v.canPlayType('audio/ac3'));
+                  }
+                  return false;
+                })();
+                return (
+                  <button
+                    key={t.trackNumber}
+                    type="button"
+                    className={`audio-track-row ${isActive ? 'active' : ''}`}
+                    onClick={() => {
+                      const videoEl = videoRef.current as
+                        | (HTMLVideoElement & { audioTracks?: ArrayLike<{ enabled: boolean }> })
+                        | null;
+                      if (
+                        videoEl?.audioTracks &&
+                        videoEl.audioTracks.length === containerAudioTracks.length &&
+                        videoEl.audioTracks.length > 1
+                      ) {
+                        for (let i = 0; i < videoEl.audioTracks.length; i += 1) {
+                          const tr = videoEl.audioTracks[i];
+                          if (tr) tr.enabled = i === idx;
+                        }
+                        setSelectedContainerAudioTrack(t.trackNumber);
+                        setNativeAudioTracks((prev) =>
+                          prev.map((item, i) => ({ ...item, enabled: i === idx })),
+                        );
+                        return;
+                      }
+                      if (isActive && selectedContainerAudioTrack === t.trackNumber) return;
+                      pendingSeekRef.current = videoRef.current?.currentTime ?? 0;
+                      setUsingProxy(true);
+                      setSelectedContainerAudioTrack(t.trackNumber);
+                    }}
+                  >
+                    <div>
+                      <div className="audio-track-title">{formatAudioDesktopTitle(t)}</div>
+                      <div className="audio-track-sub">
+                        {t.language || t.languageCode || `Track ${t.trackNumber}`}
+                        {!runtimeSupported ? ' · Browser codec limited' : ''}
+                      </div>
+                    </div>
+                    {isActive && <Check size={22} />}
+                  </button>
+                );
+              })
+            ) : nativeAudioTracks.length > 0 ? (
+              nativeAudioTracks.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  className={`audio-track-row ${t.enabled ? 'active' : ''}`}
+                  onClick={() => {
+                    const videoEl = videoRef.current as
+                      | (HTMLVideoElement & { audioTracks?: ArrayLike<{ enabled: boolean }> })
+                      | null;
+                    if (videoEl?.audioTracks) {
+                      for (let i = 0; i < videoEl.audioTracks.length; i += 1) {
+                        const tr = videoEl.audioTracks[i];
+                        if (tr) tr.enabled = i === t.index;
+                      }
+                    }
+                    setNativeAudioTracks((prev) =>
+                      prev.map((item) => ({ ...item, enabled: item.index === t.index })),
+                    );
+                  }}
+                >
+                  <div>
+                    <div className="audio-track-title">{t.label}</div>
+                    {t.language && <div className="audio-track-sub">{t.language}</div>}
+                  </div>
+                  {t.enabled && <Check size={22} />}
+                </button>
+              ))
+            ) : tracksLoading ? (
+              <div style={{ fontSize: 15, color: 'rgba(255,255,255,0.68)' }}>Inspecting stream audio tracks…</div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div className="audio-track-row active" style={{ cursor: 'default' }}>
+                  <div>
+                    <div className="audio-track-title">Default Audio Track</div>
+                    <div className="audio-track-sub">
+                      {activeStream?.badges?.languages && activeStream.badges.languages.length > 0
+                        ? activeStream.badges.languages.join(' · ')
+                        : 'Original'}
+                    </div>
+                  </div>
+                  <Check size={22} />
+                </div>
+                {tracksProbeNote && (
+                  <div style={{ fontSize: 13, color: '#FBBF24', paddingLeft: 6 }}>{tracksProbeNote}</div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 1:1 Desktop 3-Column Subtitles Overlay */}
+      {sidePanel === 'subtitles' && (
+        <div className="player-fullscreen-overlay" onClick={() => setSidePanel(null)}>
+          <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }} onClick={(e) => e.stopPropagation()}>
+            <h2 className="player-overlay-heading">Subtitles</h2>
+
+            <div className="subs-three-col">
+              {/* Column 1: Languages */}
+              <div className="subs-col">
+                <div className="subs-col-title">Languages</div>
+                <div className="subs-col-scroll">
+                  <button
+                    type="button"
+                    className={`subs-lang-btn ${activeSubId === 'off' ? 'active' : ''}`}
+                    onClick={() => void handleSelectSubtitle('off')}
+                  >
+                    <span>None</span>
+                  </button>
+                  {subtitleLanguages.length > 1 && (
                     <button
                       type="button"
-                      className={`nuvio-pill ${sourceDualAudioOnly ? 'active' : ''}`}
-                      style={{ padding: '4px 10px', fontSize: 11 }}
-                      onClick={() => setSourceDualAudioOnly((v) => !v)}
+                      className={`subs-lang-btn ${activeSubId !== 'off' && subtitleLangFilter === 'ALL' ? 'active' : ''}`}
+                      onClick={() => setSubtitleLangFilter('ALL')}
                     >
-                      Dual Audio
+                      <span>All</span>
+                      <span className="subs-lang-count">{subtitles.length}</span>
+                    </button>
+                  )}
+                  {subtitleLanguages.map(([lang, count]) => (
+                    <button
+                      key={lang}
+                      type="button"
+                      className={`subs-lang-btn ${subtitleLangFilter === lang ? 'active' : ''}`}
+                      onClick={() => setSubtitleLangFilter(lang)}
+                    >
+                      <span>{lang}</span>
+                      <span className="subs-lang-count">{count}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Column 2: Subtitle Tracks */}
+              <div className="subs-col">
+                <div className="subs-col-title">Subtitles</div>
+                <div className="subs-col-scroll">
+                  {loadingSubs && (
+                    <div style={{ fontSize: 14, color: 'rgba(255,255,255,0.6)', padding: '8px 4px' }}>
+                      Searching subtitle addons…
+                    </div>
+                  )}
+                  {!loadingSubs && filteredSubtitles.length === 0 && (
+                    <div style={{ fontSize: 14, color: 'rgba(255,255,255,0.55)', padding: '8px 4px' }}>
+                      No subtitles found for this selection.
+                    </div>
+                  )}
+                  {filteredSubtitles.map((sub) => {
+                    const isActive = activeSubId === sub.id;
+                    const providerLabel = sub.isEmbedded ? 'Built-in' : sub.addonName || 'Addon';
+                    return (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        className={`subs-track-card ${isActive ? 'active' : ''}`}
+                        onClick={() => void handleSelectSubtitle(sub)}
+                      >
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div className="subs-provider-chip">{providerLabel}</div>
+                          <div style={{ fontSize: 16, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {sub.label || sub.lang}
+                          </div>
+                          {sub.lang && sub.label && sub.label !== sub.lang && (
+                            <div style={{ fontSize: 12.5, opacity: 0.72, marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {sub.lang}
+                            </div>
+                          )}
+                        </div>
+                        {isActive && <Check size={20} style={{ flexShrink: 0 }} />}
+                      </button>
+                    );
+                  })}
+
+                  <label
+                    className="player-drawer-pill-btn"
+                    style={{
+                      marginTop: 8,
+                      alignSelf: 'flex-start',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 8,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <Upload size={14} /> Upload Local .SRT / .VTT
+                    <input
+                      type="file"
+                      accept=".srt,.vtt"
+                      hidden
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) handleLocalSubtitleUpload(f);
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {/* Column 3: Style */}
+              <div className="subs-col">
+                <div className="subs-col-title">Style</div>
+                <div className="subs-col-scroll">
+                  <div className="subs-style-group">
+                    <div className="subs-style-label">Subtitle Delay</div>
+                    <div className="subs-stepper-row">
+                      <button
+                        type="button"
+                        className="subs-step-btn"
+                        onClick={() => setSubOffsetSec((v) => Math.max(-10, Number((v - 0.1).toFixed(3))))}
+                      >
+                        −
+                      </button>
+                      <span className="subs-step-val">
+                        {subOffsetSec >= 0 ? `+${subOffsetSec.toFixed(3)}s` : `${subOffsetSec.toFixed(3)}s`}
+                      </span>
+                      <button
+                        type="button"
+                        className="subs-step-btn"
+                        onClick={() => setSubOffsetSec((v) => Math.min(10, Number((v + 0.1).toFixed(3))))}
+                      >
+                        +
+                      </button>
+                      <button
+                        type="button"
+                        className="subs-step-btn"
+                        style={{ fontSize: 12.5, fontWeight: 600 }}
+                        onClick={() => setSubOffsetSec(0)}
+                      >
+                        Reset
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="subs-style-group">
+                    <div className="subs-style-label">Font Size</div>
+                    <div className="subs-stepper-row">
+                      <button
+                        type="button"
+                        className="subs-step-btn"
+                        onClick={() =>
+                          updatePlayerSettings({ subtitleFontSize: Math.max(14, playerSettings.subtitleFontSize - 2) })
+                        }
+                      >
+                        −
+                      </button>
+                      <span className="subs-step-val">{playerSettings.subtitleFontSize}px</span>
+                      <button
+                        type="button"
+                        className="subs-step-btn"
+                        onClick={() =>
+                          updatePlayerSettings({ subtitleFontSize: Math.min(54, playerSettings.subtitleFontSize + 2) })
+                        }
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="subs-style-group">
+                    <div className="subs-style-label">Color</div>
+                    <div className="subs-color-grid">
+                      {SUB_COLOR_SWATCHES.map((hex) => (
+                        <button
+                          key={hex}
+                          type="button"
+                          aria-label={`Subtitle color ${hex}`}
+                          className={`subs-color-swatch ${playerSettings.subtitleColor.toLowerCase() === hex.toLowerCase() ? 'active' : ''}`}
+                          style={{ background: hex }}
+                          onClick={() => updatePlayerSettings({ subtitleColor: hex })}
+                        />
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="subs-style-group">
+                    <div className="subs-style-label">
+                      Background Opacity ({Math.round(playerSettings.subtitleBgOpacity * 100)}%)
+                    </div>
+                    <div className="subs-stepper-row">
+                      <button
+                        type="button"
+                        className="subs-step-btn"
+                        onClick={() =>
+                          updatePlayerSettings({
+                            subtitleBgOpacity: Math.max(0, Number((playerSettings.subtitleBgOpacity - 0.1).toFixed(2))),
+                          })
+                        }
+                      >
+                        −
+                      </button>
+                      <span className="subs-step-val">{Math.round(playerSettings.subtitleBgOpacity * 100)}%</span>
+                      <button
+                        type="button"
+                        className="subs-step-btn"
+                        onClick={() =>
+                          updatePlayerSettings({
+                            subtitleBgOpacity: Math.min(1, Number((playerSettings.subtitleBgOpacity + 0.1).toFixed(2))),
+                          })
+                        }
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="subs-style-group">
+                    <div className="subs-style-label">Bottom Position ({playerSettings.subtitleBottomPercent}%)</div>
+                    <div className="subs-stepper-row">
+                      <button
+                        type="button"
+                        className="subs-step-btn"
+                        onClick={() =>
+                          updatePlayerSettings({
+                            subtitleBottomPercent: Math.max(4, playerSettings.subtitleBottomPercent - 2),
+                          })
+                        }
+                      >
+                        −
+                      </button>
+                      <span className="subs-step-val">{playerSettings.subtitleBottomPercent}%</span>
+                      <button
+                        type="button"
+                        className="subs-step-btn"
+                        onClick={() =>
+                          updatePlayerSettings({
+                            subtitleBottomPercent: Math.min(35, playerSettings.subtitleBottomPercent + 2),
+                          })
+                        }
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 1:1 Desktop Bottom-Left Stream Info Overlay */}
+      {sidePanel === 'info' && (
+        <div className="player-info-overlay" onClick={() => setSidePanel(null)}>
+          <div className="player-info-grid" onClick={(e) => e.stopPropagation()}>
+            <div>
+              <div className="player-info-section-label">SOURCE</div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                {activeStream?.addonLogo && (
+                  <img
+                    src={activeStream.addonLogo}
+                    alt=""
+                    style={{ width: 28, height: 28, borderRadius: 7, objectFit: 'cover' }}
+                  />
+                )}
+                <div>
+                  <div style={{ fontSize: 16, fontWeight: 700 }}>{activeStream?.addonName || 'Direct Stream'}</div>
+                  <div style={{ fontSize: 13.5, color: 'rgba(255,255,255,0.86)' }}>{activeStream?.name || target.title}</div>
+                </div>
+              </div>
+              {activeStream?.description && (
+                <div style={{ fontSize: 12.5, color: 'rgba(255,255,255,0.68)', marginTop: 6 }}>
+                  {activeStream.description.replace(/\n+/g, ' · ')}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <div className="player-info-section-label">VIDEO</div>
+              <div className="player-info-stats-row">
+                <div>
+                  <div className="player-info-stat-label">Codec</div>
+                  <div className="player-info-stat-val">{activeStream?.badges.videoCodec || 'Auto'}</div>
+                </div>
+                <div>
+                  <div className="player-info-stat-label">Resolution</div>
+                  <div className="player-info-stat-val">
+                    {videoDims
+                      ? `${videoDims.width} × ${videoDims.height} (${activeStream?.badges.resolution || `${videoDims.height}p`})`
+                      : activeStream?.badges.resolution || 'Auto'}
+                  </div>
+                </div>
+                <div>
+                  <div className="player-info-stat-label">Container</div>
+                  <div className="player-info-stat-val">
+                    {containerType !== 'unknown'
+                      ? containerType.toUpperCase()
+                      : activeStream?.badges.format || (activeStream?.badges.isHls ? 'HLS' : 'Direct')}
+                  </div>
+                </div>
+                <div>
+                  <div className="player-info-stat-label">Transport</div>
+                  <div className="player-info-stat-val">{usingProxy ? 'Edge Proxy' : 'Direct HTTPS'}</div>
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <div className="player-info-section-label">AUDIO</div>
+              <div className="player-info-stats-row">
+                <div>
+                  <div className="player-info-stat-label">Codec</div>
+                  <div className="player-info-stat-val">
+                    {activeContainerAudioTrack?.codecLabel === 'EAC3'
+                      ? 'E-AC-3'
+                      : activeContainerAudioTrack?.codecLabel || activeStream?.badges.audio || 'Default'}
+                  </div>
+                </div>
+                <div>
+                  <div className="player-info-stat-label">Channels</div>
+                  <div className="player-info-stat-val">
+                    {activeContainerAudioTrack?.channels === 8
+                      ? '7.1'
+                      : activeContainerAudioTrack?.channels === 6
+                        ? '5.1'
+                        : activeContainerAudioTrack?.channels === 2
+                          ? 'Stereo'
+                          : 'Auto'}
+                  </div>
+                </div>
+                <div>
+                  <div className="player-info-stat-label">Language</div>
+                  <div className="player-info-stat-val">
+                    {activeContainerAudioTrack?.language || activeAudioBadge || 'Default'}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <div className="player-info-section-label">SUBTITLE</div>
+              <div className="player-info-stats-row">
+                <div>
+                  <div className="player-info-stat-label">Name</div>
+                  <div className="player-info-stat-val">
+                    {activeSubId === 'off' ? 'Off' : activeSubtitleTrack?.label || activeSubId.replace(/^local:/, '')}
+                  </div>
+                </div>
+                {activeSubtitleTrack?.lang && (
+                  <div>
+                    <div className="player-info-stat-label">Language</div>
+                    <div className="player-info-stat-val">{activeSubtitleTrack.lang}</div>
+                  </div>
+                )}
+                <div>
+                  <div className="player-info-stat-label">Source</div>
+                  <div className="player-info-stat-val">
+                    {activeSubId === 'off'
+                      ? 'None'
+                      : activeSubtitleTrack?.isEmbedded
+                        ? 'Embedded'
+                        : activeSubtitleTrack?.addonName || 'External'}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {externalPlayerLinks.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 2 }}>
+                {externalPlayerLinks.map((ext) => (
+                  <a
+                    key={ext.label}
+                    href={ext.href}
+                    className="player-drawer-pill-btn"
+                    style={{ textDecoration: 'none', fontSize: 12 }}
+                  >
+                    Open in {ext.label}
+                  </a>
+                ))}
+                <button
+                  type="button"
+                  className="player-drawer-pill-btn"
+                  style={{ fontSize: 12 }}
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(externalPlayerUrl);
+                    showToast('Stream URL copied', 'success');
+                  }}
+                >
+                  Copy URL
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 1:1 Desktop Full-Height Frosted Right Drawers (Sources, Episodes, Party) */}
+      {(sidePanel === 'sources' || sidePanel === 'episodes' || sidePanel === 'party') && (
+        <div className="player-drawer-backdrop" onClick={() => setSidePanel(null)}>
+          <aside className="player-right-drawer" onClick={(e) => e.stopPropagation()}>
+            {sidePanel === 'sources' && (
+              <>
+                <div className="player-drawer-header">
+                  <h2 className="player-drawer-title">Sources</h2>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <button
+                      type="button"
+                      className="player-drawer-pill-btn"
+                      disabled={reloadingSources}
+                      onClick={() => void reloadStreamsForCurrentTarget()}
+                    >
+                      {reloadingSources ? 'Reloading…' : 'Reload'}
+                    </button>
+                    <button type="button" className="player-drawer-pill-btn" onClick={() => setSidePanel(null)}>
+                      Close
                     </button>
                   </div>
+                </div>
+                {formattedSubtitleLine && <div className="player-drawer-sub">{formattedSubtitleLine}</div>}
+
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 14 }}>
+                  {(
+                    [
+                      { id: 'ALL', label: 'All' },
+                      { id: 'MP4_HLS', label: 'MP4 & HLS' },
+                      { id: 'MP4', label: 'MP4' },
+                      { id: 'HLS', label: 'HLS' },
+                      { id: 'MKV', label: 'MKV' },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      className={`nuvio-pill ${sourceFormatFilter === f.id ? 'active' : ''}`}
+                      style={{ padding: '5px 11px', fontSize: 11.5 }}
+                      onClick={() => setSourceFormatFilter(f.id)}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className={`nuvio-pill ${sourceDualAudioOnly ? 'active' : ''}`}
+                    style={{ padding: '5px 11px', fontSize: 11.5 }}
+                    onClick={() => setSourceDualAudioOnly((v) => !v)}
+                  >
+                    Dual Audio
+                  </button>
+                </div>
+
+                <div className="player-drawer-scroll">
                   {(() => {
                     const directStreams = streams.filter((s) => {
                       if (!s.url) return false;
@@ -1423,13 +2079,13 @@ export function PlayerPage() {
                     });
                     if (directStreams.length === 0) {
                       return (
-                        <div style={{ fontSize: 13, color: 'var(--text-muted)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                        <div style={{ fontSize: 13.5, color: 'rgba(255,255,255,0.62)', display: 'flex', flexDirection: 'column', gap: 10 }}>
                           <span>No sources match the selected filter.</span>
                           {(sourceFormatFilter !== 'ALL' || sourceDualAudioOnly) && (
                             <button
                               type="button"
-                              className="nuvio-btn nuvio-btn-glass"
-                              style={{ alignSelf: 'flex-start', padding: '6px 12px', fontSize: 12 }}
+                              className="player-drawer-pill-btn"
+                              style={{ alignSelf: 'flex-start' }}
                               onClick={() => {
                                 setSourceFormatFilter('ALL');
                                 setSourceDualAudioOnly(false);
@@ -1447,6 +2103,7 @@ export function PlayerPage() {
                         <button
                           key={s.id}
                           type="button"
+                          className={`player-source-card ${isCurrent ? 'playing' : ''}`}
                           onClick={() => {
                             if (s.url) {
                               setActiveStream(s);
@@ -1454,17 +2111,32 @@ export function PlayerPage() {
                               setSidePanel(null);
                             }
                           }}
-                          style={{
-                            textAlign: 'left',
-                            padding: 12,
-                            borderRadius: 14,
-                            background: isCurrent ? 'color-mix(in srgb, var(--accent) 18%, transparent)' : 'rgba(255,255,255,0.05)',
-                            border: isCurrent ? '1px solid var(--accent)' : '0.5px solid var(--border)',
-                          }}
                         >
-                          <div style={{ fontSize: 13, fontWeight: 700 }}>{s.name}</div>
-                          <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>{s.description}</div>
-                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 8 }}>
+                          <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
+                            <div style={{ fontSize: 14.5, fontWeight: 700, whiteSpace: 'pre-line', lineHeight: 1.35 }}>
+                              {s.name}
+                            </div>
+                            {isCurrent && <span className="player-playing-badge">Playing</span>}
+                          </div>
+                          {s.description && (
+                            <div
+                              style={{
+                                fontSize: 12.5,
+                                color: 'rgba(255,255,255,0.72)',
+                                marginTop: 6,
+                                whiteSpace: 'pre-line',
+                                lineHeight: 1.45,
+                              }}
+                            >
+                              {s.description}
+                            </div>
+                          )}
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
+                            {s.badges.sizeText && (
+                              <span className="nuvio-badge" style={{ background: 'rgba(0,0,0,0.45)', fontWeight: 700 }}>
+                                SIZE {s.badges.sizeText}
+                              </span>
+                            )}
                             {s.badges.format && (
                               <span
                                 className="nuvio-badge"
@@ -1477,395 +2149,122 @@ export function PlayerPage() {
                                 {s.badges.format}
                               </span>
                             )}
-                            {s.badges.resolution && <span className="nuvio-badge">{s.badges.resolution}</span>}
                             {s.badges.isDualAudio && <span className="nuvio-badge">Dual Audio</span>}
                             {s.badges.languages && s.badges.languages.length > 0 && (
-                              <span className="nuvio-badge">{s.badges.languages.join(' / ')}</span>
+                              <span className="nuvio-badge">{s.badges.languages.join(' · ')}</span>
                             )}
-                            {s.badges.sizeText && <span className="nuvio-badge">{s.badges.sizeText}</span>}
                           </div>
                         </button>
                       );
                     });
                   })()}
-                </>
-              )}
+                </div>
+              </>
+            )}
 
-              {sidePanel === 'subtitles' && (
-                <>
-                  <div style={{ padding: 12, borderRadius: 16, background: 'rgba(255,255,255,0.04)', display: 'flex', flexDirection: 'column', gap: 12 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13 }}>
-                      <span>Subtitle Delay</span>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <button
-                          type="button"
-                          className="round-step"
-                          onClick={() => setSubOffsetSec((v) => Math.max(-10, Number((v - 0.1).toFixed(1))))}
-                        >
-                          -
-                        </button>
-                        <span style={{ minWidth: 52, textAlign: 'center', fontVariantNumeric: 'tabular-nums' }}>
-                          {subOffsetSec >= 0 ? `+${subOffsetSec.toFixed(1)}s` : `${subOffsetSec.toFixed(1)}s`}
-                        </span>
-                        <button
-                          type="button"
-                          className="round-step"
-                          onClick={() => setSubOffsetSec((v) => Math.min(10, Number((v + 0.1).toFixed(1))))}
-                        >
-                          +
-                        </button>
-                      </div>
-                    </div>
-
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13 }}>
-                      <span>Font Size ({playerSettings.subtitleFontSize}px)</span>
-                      <input
-                        type="range"
-                        min={16}
-                        max={48}
-                        step={2}
-                        value={playerSettings.subtitleFontSize}
-                        onChange={(e) => updatePlayerSettings({ subtitleFontSize: Number(e.target.value) })}
-                      />
-                    </div>
-
-                    <label className="nuvio-btn nuvio-btn-glass" style={{ height: 34, fontSize: 12, cursor: 'pointer' }}>
-                      <Upload size={14} /> Upload Local .SRT / .VTT
-                      <input
-                        type="file"
-                        accept=".srt,.vtt"
-                        hidden
-                        onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          if (f) handleLocalSubtitleUpload(f);
-                        }}
-                      />
-                    </label>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => void handleSelectSubtitle('off')}
-                    style={{
-                      textAlign: 'left',
-                      padding: '10px 12px',
-                      borderRadius: 12,
-                      background: activeSubId === 'off' ? 'var(--accent)' : 'rgba(255,255,255,0.05)',
-                      color: activeSubId === 'off' ? 'var(--on-accent)' : '#fff',
-                      fontWeight: 600,
-                      fontSize: 13,
-                    }}
-                  >
-                    Off
+            {sidePanel === 'episodes' && (
+              <>
+                <div className="player-drawer-header">
+                  <h2 className="player-drawer-title">Episodes</h2>
+                  <button type="button" className="player-drawer-pill-btn" onClick={() => setSidePanel(null)}>
+                    Close
                   </button>
+                </div>
 
-                  {loadingSubs && <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Searching subtitle addons...</div>}
-
-                  {subtitles.map((sub) => (
-                    <button
-                      key={sub.id}
-                      type="button"
-                      onClick={() => void handleSelectSubtitle(sub)}
-                      style={{
-                        textAlign: 'left',
-                        padding: '10px 12px',
-                        borderRadius: 12,
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        background: activeSubId === sub.id ? 'color-mix(in srgb, var(--accent) 20%, transparent)' : 'rgba(255,255,255,0.05)',
-                        border: activeSubId === sub.id ? '1px solid var(--accent)' : '1px solid transparent',
-                        fontSize: 13,
-                      }}
-                    >
-                      <span>{sub.label || sub.lang}</span>
-                      {activeSubId === sub.id && <Check size={14} />}
-                    </button>
-                  ))}
-                </>
-              )}
-
-              {sidePanel === 'audio' && (
-                <>
-                  <div style={{ padding: 14, borderRadius: 14, background: 'rgba(255,255,255,0.04)' }}>
-                    <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>
-                      Volume / Boost: {volumeLevel}%
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={200}
-                      step={5}
-                      value={volumeLevel}
-                      onChange={(e) => applyVolumeLevel(Number(e.target.value))}
-                      style={{ width: '100%' }}
-                    />
+                {episodeSeasons.length > 0 && (
+                  <div className="player-season-pills no-scrollbar">
+                    {episodeSeasons.map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        className={`player-season-pill ${episodeDrawerSeason === s ? 'active' : ''}`}
+                        onClick={() => setEpisodeDrawerSeason(s)}
+                      >
+                        {s === 0 ? 'Specials' : `Season ${s}`}
+                      </button>
+                    ))}
                   </div>
-                  {hlsAudioTracks.length > 0 ? (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                      <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-                        HLS Audio Tracks ({hlsAudioTracks.length})
-                      </div>
-                      {hlsAudioTracks.map((t) => (
-                        <button
-                          key={t.id}
-                          type="button"
-                          onClick={() => {
-                            setActiveAudioTrackId(t.id);
-                            if (hlsRef.current) hlsRef.current.audioTrack = t.id;
-                          }}
-                          style={{
-                            textAlign: 'left',
-                            padding: '10px 12px',
-                            borderRadius: 12,
-                            background: activeAudioTrackId === t.id ? 'var(--accent)' : 'rgba(255,255,255,0.05)',
-                            color: activeAudioTrackId === t.id ? 'var(--on-accent)' : '#fff',
-                            fontSize: 13,
-                            fontWeight: 600,
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            gap: 8,
-                          }}
-                        >
-                          <span>{t.name}</span>
-                          {t.lang && (
-                            <span style={{ fontSize: 11, opacity: 0.85, textTransform: 'uppercase' }}>{t.lang}</span>
-                          )}
-                        </button>
-                      ))}
-                    </div>
-                  ) : containerAudioTracks.length > 0 ? (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                      <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-                        {containerType !== 'unknown' ? `${containerType.toUpperCase()} ` : ''}Audio Tracks ({containerAudioTracks.length})
-                      </div>
-                      {containerAudioTracks.map((t, idx) => {
-                        const isActive = activeContainerAudioNumber === t.trackNumber;
-                        const chLabel =
-                          t.channels === 8
-                            ? '7.1'
-                            : t.channels === 6
-                              ? '5.1'
-                              : t.channels === 2
-                                ? '2.0'
-                                : t.channels
-                                  ? `${t.channels}ch`
-                                  : '';
-                        const normName = t.name.trim();
-                        const normLang = t.language.trim();
-                        const titleText =
-                          normName && normLang && normName.toLowerCase().startsWith(normLang.toLowerCase())
-                            ? normName
-                            : normName && normName.toLowerCase() !== normLang.toLowerCase()
-                              ? `${normLang} · ${normName}`
-                              : normLang || `Track ${t.trackNumber}`;
-                        const metaParts = [t.languageCode, t.codecLabel, chLabel].filter(Boolean);
-                        const runtimeSupported = (() => {
-                          if (t.browserSupported) return true;
-                          const v = videoRef.current;
-                          if (!v) return false;
-                          if (t.codecLabel === 'EAC3') {
-                            return Boolean(v.canPlayType('audio/mp4; codecs="ec-3"') || v.canPlayType('audio/eac3'));
-                          }
-                          if (t.codecLabel === 'AC3') {
-                            return Boolean(v.canPlayType('audio/mp4; codecs="ac-3"') || v.canPlayType('audio/ac3'));
-                          }
-                          return false;
-                        })();
-                        return (
-                          <button
-                            key={t.trackNumber}
-                            type="button"
-                            onClick={() => {
-                              const videoEl = videoRef.current as
-                                | (HTMLVideoElement & { audioTracks?: ArrayLike<{ enabled: boolean }> })
-                                | null;
-                              if (
-                                videoEl?.audioTracks &&
-                                videoEl.audioTracks.length === containerAudioTracks.length &&
-                                videoEl.audioTracks.length > 1
-                              ) {
-                                for (let i = 0; i < videoEl.audioTracks.length; i += 1) {
-                                  const tr = videoEl.audioTracks[i];
-                                  if (tr) tr.enabled = i === idx;
-                                }
-                                setSelectedContainerAudioTrack(t.trackNumber);
-                                setNativeAudioTracks((prev) =>
-                                  prev.map((item, i) => ({ ...item, enabled: i === idx })),
-                                );
-                                return;
-                              }
-                              if (isActive && selectedContainerAudioTrack === t.trackNumber) return;
-                              pendingSeekRef.current = videoRef.current?.currentTime ?? 0;
-                              setUsingProxy(true);
-                              setSelectedContainerAudioTrack(t.trackNumber);
-                            }}
-                            style={{
-                              textAlign: 'left',
-                              padding: '10px 12px',
-                              borderRadius: 12,
-                              background: isActive ? 'var(--accent)' : 'rgba(255,255,255,0.06)',
-                              color: isActive ? 'var(--on-accent)' : '#fff',
-                              border: isActive ? '1px solid rgba(255,255,255,0.22)' : '1px solid rgba(255,255,255,0.08)',
-                              display: 'flex',
-                              flexDirection: 'column',
-                              gap: 4,
-                            }}
-                          >
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                              <span style={{ fontSize: 13, fontWeight: 700 }}>{titleText}</span>
-                              {t.isDefault && (
-                                <span style={{ fontSize: 10, fontWeight: 700, opacity: 0.8, textTransform: 'uppercase' }}>
-                                  Default
-                                </span>
-                              )}
-                            </div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11, opacity: 0.82 }}>
-                              <span>{metaParts.join(' · ')}</span>
-                              {!runtimeSupported && (
-                                <span style={{ color: isActive ? 'inherit' : '#FBBF24', fontWeight: 600 }}>
-                                  Browser codec limited
-                                </span>
-                              )}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ) : nativeAudioTracks.length > 0 ? (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                      <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-                        Audio Tracks ({nativeAudioTracks.length})
-                      </div>
-                      {nativeAudioTracks.map((t) => (
-                        <button
-                          key={t.id}
-                          type="button"
-                          onClick={() => {
-                            const videoEl = videoRef.current as
-                              | (HTMLVideoElement & { audioTracks?: ArrayLike<{ enabled: boolean }> })
-                              | null;
-                            if (videoEl?.audioTracks) {
-                              for (let i = 0; i < videoEl.audioTracks.length; i += 1) {
-                                const tr = videoEl.audioTracks[i];
-                                if (tr) tr.enabled = i === t.index;
-                              }
-                            }
-                            setNativeAudioTracks((prev) =>
-                              prev.map((item) => ({ ...item, enabled: item.index === t.index })),
-                            );
-                          }}
-                          style={{
-                            textAlign: 'left',
-                            padding: '10px 12px',
-                            borderRadius: 12,
-                            background: t.enabled ? 'var(--accent)' : 'rgba(255,255,255,0.05)',
-                            color: t.enabled ? 'var(--on-accent)' : '#fff',
-                            fontSize: 13,
-                            fontWeight: 600,
-                          }}
-                        >
-                          {t.label} {t.language ? `(${t.language.toUpperCase()})` : ''}
-                        </button>
-                      ))}
-                    </div>
-                  ) : tracksLoading ? (
-                    <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>Inspecting stream audio tracks…</div>
-                  ) : (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 13, color: 'var(--text-muted)' }}>
-                      <div>
-                        Default audio track active.
-                        {activeStream?.badges?.languages && activeStream.badges.languages.length > 0
-                          ? ` Source metadata: ${activeStream.badges.languages.join(' / ')}.`
-                          : ''}
-                      </div>
-                      {tracksProbeNote && (
-                        <div style={{ fontSize: 12, color: '#FBBF24', lineHeight: 1.4 }}>{tracksProbeNote}</div>
-                      )}
-                    </div>
-                  )}
-                </>
-              )}
+                )}
 
-              {sidePanel === 'episodes' && (
-                <>
-                  {seriesEpisodes.map((ep) => {
+                <div className="player-drawer-scroll">
+                  {episodesInDrawerSeason.map((ep) => {
                     const isCurr = ep.id === target.videoId;
+                    const sNum = ep.season ?? episodeDrawerSeason;
+                    const eNum = ep.episode ?? ep.number ?? 1;
+                    const dateStr = formatEpDrawerDate(ep.released || ep.firstAired);
                     return (
                       <button
                         key={ep.id}
                         type="button"
+                        className={`player-ep-drawer-card ${isCurr ? 'active' : ''}`}
                         onClick={() => void switchToEpisode(ep)}
-                        style={{
-                          textAlign: 'left',
-                          padding: 10,
-                          borderRadius: 12,
-                          background: isCurr ? 'color-mix(in srgb, var(--accent) 20%, transparent)' : 'rgba(255,255,255,0.05)',
-                          border: isCurr ? '1px solid var(--accent)' : '1px solid transparent',
-                        }}
                       >
-                        <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--accent)' }}>
-                          S{ep.season ?? 1} · E{ep.episode ?? ep.number ?? 1}
+                        <div className="player-ep-drawer-thumb">
+                          {(ep.thumbnail || target.background || target.poster) && (
+                            <img src={ep.thumbnail || target.background || target.poster} alt="" loading="lazy" />
+                          )}
+                          <span className="player-ep-drawer-badge">
+                            S{sNum} E{eNum}
+                          </span>
                         </div>
-                        <div style={{ fontSize: 13, fontWeight: 600, marginTop: 2 }}>
-                          {ep.title || ep.name || `Episode ${ep.episode ?? ep.number}`}
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ fontSize: 15, fontWeight: 700, lineHeight: 1.25 }}>
+                            {ep.title || ep.name || `Episode ${eNum}`}
+                          </div>
+                          {dateStr && (
+                            <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.52)', marginTop: 3 }}>
+                              {dateStr}
+                            </div>
+                          )}
+                          {(ep.overview || ep.description) && (
+                            <div
+                              style={{
+                                fontSize: 12.5,
+                                color: 'rgba(255,255,255,0.72)',
+                                marginTop: 5,
+                                lineHeight: 1.38,
+                                display: '-webkit-box',
+                                WebkitLineClamp: 2,
+                                WebkitBoxOrient: 'vertical',
+                                overflow: 'hidden',
+                              }}
+                            >
+                              {ep.overview || ep.description}
+                            </div>
+                          )}
                         </div>
                       </button>
                     );
                   })}
-                </>
-              )}
-
-              {sidePanel === 'info' && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 10, fontSize: 13 }}>
-                  <div><strong>Title:</strong> {target.title}</div>
-                  {target.subtitle && <div><strong>Episode:</strong> {target.subtitle}</div>}
-                  <div><strong>Provider:</strong> {activeStream?.addonName || 'Direct'}</div>
-                  <div><strong>Resolution:</strong> {activeStream?.badges.resolution || 'Auto'}</div>
-                  <div><strong>Mode:</strong> {usingProxy ? 'Edge Proxy (/api/stream)' : 'Direct HTTPS'}</div>
-                  {externalPlayerLinks.length > 0 && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
-                      <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
-                        Open in External Player
-                      </div>
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                        {externalPlayerLinks.map((ext) => (
-                          <a
-                            key={ext.label}
-                            href={ext.href}
-                            className="nuvio-btn nuvio-btn-glass"
-                            style={{ fontSize: 12, padding: '6px 10px', textDecoration: 'none' }}
-                          >
-                            {ext.label}
-                          </a>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  <div style={{ wordBreak: 'break-all', color: 'var(--text-muted)', fontSize: 12 }}>
-                    {externalPlayerUrl}
-                  </div>
                 </div>
-              )}
+              </>
+            )}
 
-              {sidePanel === 'party' && (
-                <>
+            {sidePanel === 'party' && (
+              <>
+                <div className="player-drawer-header">
+                  <h2 className="player-drawer-title">Watch Party</h2>
+                  <button type="button" className="player-drawer-pill-btn" onClick={() => setSidePanel(null)}>
+                    Close
+                  </button>
+                </div>
+
+                <div className="player-drawer-scroll" style={{ marginTop: 10 }}>
                   {!user ? (
-                    <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+                    <div style={{ fontSize: 13.5, color: 'rgba(255,255,255,0.65)' }}>
                       Sign in with a Nuvio account to host or join Watch Parties.
                     </div>
                   ) : activeParty ? (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 12, height: '100%' }}>
-                      <div style={{ padding: 12, borderRadius: 14, background: 'rgba(255,255,255,0.04)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <div style={{ padding: 14, borderRadius: 14, background: 'rgba(255,255,255,0.05)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                         <div>
-                          <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>ROOM CODE</div>
+                          <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.55)' }}>ROOM CODE</div>
                           <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--accent)' }}>{activeParty.code}</div>
                         </div>
                         <button
                           type="button"
-                          className="nuvio-btn nuvio-btn-glass"
-                          style={{ height: 32 }}
+                          className="player-drawer-pill-btn"
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
                           onClick={() => {
                             void navigator.clipboard.writeText(activeParty.code);
                             showToast('Copied party code', 'success');
@@ -1877,7 +2276,7 @@ export function PlayerPage() {
 
                       <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
                         {partyChat.map((m) => (
-                          <div key={m.id} style={{ padding: '8px 10px', borderRadius: 10, background: 'rgba(255,255,255,0.05)' }}>
+                          <div key={m.id} style={{ padding: '8px 12px', borderRadius: 10, background: 'rgba(255,255,255,0.05)' }}>
                             <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--accent)' }}>{m.member_name}</div>
                             <div style={{ fontSize: 13, marginTop: 2 }}>{m.body}</div>
                           </div>
@@ -1973,9 +2372,9 @@ export function PlayerPage() {
                       </form>
                     </div>
                   )}
-                </>
-              )}
-            </div>
+                </div>
+              </>
+            )}
           </aside>
         </div>
       )}
