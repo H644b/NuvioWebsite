@@ -411,7 +411,7 @@ async function handleStream(request: Request, url: URL): Promise<Response> {
         redirect: 'follow',
       }),
       method === 'GET' && selectedAudioTrack && Number.isFinite(selectedAudioTrack) && selectedAudioTrack > 0
-        ? resolveContainerTracks(validated.url.toString(), encodedHeaders)
+        ? resolveContainerTracks(validated.url.toString(), encodedHeaders, request.headers.get('User-Agent'))
             .then((parsed) => computeAudioTrackPatches(parsed, selectedAudioTrack))
             .catch(() => [] as BytePatch[])
         : Promise.resolve([] as BytePatch[]),
@@ -454,6 +454,14 @@ async function handleStream(request: Request, url: URL): Promise<Response> {
     for (const h of passHeaders) {
       const v = upstreamResponse.headers.get(h);
       if (v) resHeaders.set(h, v);
+    }
+    const rawCt = (resHeaders.get('Content-Type') || '').toLowerCase();
+    if (!rawCt || rawCt.includes('application/octet-stream')) {
+      const lowerUrl = finalUrl.toLowerCase();
+      if (/\.m4v($|\?)|\.mp4($|\?)/.test(lowerUrl)) resHeaders.set('Content-Type', 'video/mp4');
+      else if (/\.mov($|\?)/.test(lowerUrl)) resHeaders.set('Content-Type', 'video/quicktime');
+      else if (/\.webm($|\?)/.test(lowerUrl)) resHeaders.set('Content-Type', 'video/webm');
+      else if (/\.mkv($|\?)/.test(lowerUrl)) resHeaders.set('Content-Type', 'video/x-matroska');
     }
     if (!resHeaders.has('Accept-Ranges')) {
       resHeaders.set('Accept-Ranges', 'bytes');

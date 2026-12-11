@@ -40,6 +40,27 @@ interface PlayerNavState {
 
 type SidePanel = 'sources' | 'subtitles' | 'audio' | 'episodes' | 'info' | 'party' | null;
 
+function isAppleMobileBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  if (/iPhone|iPad|iPod/i.test(ua)) return true;
+  // iPadOS 13+ reports Macintosh in UA with touch support
+  if (/Macintosh/i.test(ua) && typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 1) {
+    return true;
+  }
+  return false;
+}
+
+function buildExternalPlayerLinks(streamUrl: string): Array<{ label: string; href: string }> {
+  const encoded = encodeURIComponent(streamUrl);
+  return [
+    { label: 'Outplayer', href: `outplayer://${streamUrl}` },
+    { label: 'VLC', href: `vlc-x-callback://x-callback-url/stream?url=${encoded}` },
+    { label: 'Infuse', href: `infuse://x-callback-url/play?url=${encoded}` },
+    { label: 'VidHub', href: `open-vidhub://x-callback-url/open?url=${encoded}` },
+  ];
+}
+
 function formatTime(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return '00:00';
   const total = Math.floor(sec);
@@ -131,6 +152,9 @@ export function PlayerPage() {
   const [nativeAudioTracks, setNativeAudioTracks] = useState<
     Array<{ index: number; id: string; label: string; language: string; enabled: boolean }>
   >([]);
+  const [needsTapToPlay, setNeedsTapToPlay] = useState(false);
+  const [iosUnsupportedMkv, setIosUnsupportedMkv] = useState(false);
+  const isAppleMobile = useMemo(() => isAppleMobileBrowser(), []);
   const pendingSeekRef = useRef<number | null>(null);
 
   const [seriesEpisodes, setSeriesEpisodes] = useState<MetaVideo[]>([]);
@@ -143,7 +167,7 @@ export function PlayerPage() {
 
   const resolvedPlayUrl = useMemo(() => {
     if (!rawStreamUrl) return '';
-    const effectiveUrl = selectedContainerAudioTrack !== null && resolvedDirectUrl ? resolvedDirectUrl : rawStreamUrl;
+    const effectiveUrl = resolvedDirectUrl || rawStreamUrl;
     if (usingProxy || selectedContainerAudioTrack !== null || /\.m3u8($|\?)/i.test(rawStreamUrl)) {
       return buildStreamProxyUrl(effectiveUrl, activeStream?.headers, selectedContainerAudioTrack ?? undefined);
     }
@@ -392,6 +416,8 @@ export function PlayerPage() {
 
     setErrorMsg(null);
     setBuffering(true);
+    setNeedsTapToPlay(false);
+    setIosUnsupportedMkv(false);
     setHlsAudioTracks([]);
 
     if (hlsRef.current) {
@@ -406,7 +432,11 @@ export function PlayerPage() {
         ? Math.max(0, saved.positionMs / 1000)
         : 0;
 
+    let playStarted = false;
     const applyResumeAndPlay = () => {
+      if (playStarted) return;
+      playStarted = true;
+      setBuffering(false);
       if (pendingSeekRef.current !== null) {
         const seekTo = pendingSeekRef.current;
         pendingSeekRef.current = null;
@@ -418,7 +448,18 @@ export function PlayerPage() {
       }
       video.playbackRate = speed;
       video.volume = Math.min(1, volumeLevel / 100);
-      void video.play().catch(() => undefined);
+      const p = video.play();
+      if (p) {
+        p.then(() => {
+          setNeedsTapToPlay(false);
+          setBuffering(false);
+        }).catch(() => {
+          // iOS/iPadOS Safari requires a direct user tap for unmuted playback
+          setBuffering(false);
+          setNeedsTapToPlay(true);
+          setHudVisible(true);
+        });
+      }
     };
 
     const syncNativeAudioTracks = () => {
@@ -479,23 +520,56 @@ export function PlayerPage() {
       });
     } else {
       video.src = resolvedPlayUrl;
-      const onLoadedMeta = () => {
+      video.load();
+      const onReady = () => {
         setBuffering(false);
         syncNativeAudioTracks();
         applyResumeAndPlay();
       };
       const onErr = () => {
+        const looksMkv =
+          containerType === 'mkv' ||
+          /\.mkv($|\?)/i.test(resolvedDirectUrl || rawStreamUrl) ||
+          /\bmkv\b/i.test(`${activeStream?.name || ''} ${activeStream?.description || ''}`);
+        if (isAppleMobile && looksMkv) {
+          setBuffering(false);
+          setIosUnsupportedMkv(true);
+          setHudVisible(true);
+          return;
+        }
         if (!usingProxy) {
           setUsingProxy(true);
         } else {
           setBuffering(false);
-          setErrorMsg('Browser could not decode this stream URL. Select another source from Sources.');
+          if (isAppleMobile) {
+            setIosUnsupportedMkv(true);
+            setHudVisible(true);
+          } else {
+            setErrorMsg('Browser could not decode this stream URL. Select another source from Sources.');
+          }
         }
       };
-      video.addEventListener('loadedmetadata', onLoadedMeta, { once: true });
+      const stallTimer = window.setTimeout(() => {
+        if (video.readyState === 0 && !playStarted) {
+          setBuffering(false);
+          if (isAppleMobile) {
+            setIosUnsupportedMkv(true);
+            setHudVisible(true);
+          } else {
+            setNeedsTapToPlay(true);
+            setHudVisible(true);
+          }
+        }
+      }, 14000);
+      video.addEventListener('loadedmetadata', onReady, { once: true });
+      video.addEventListener('loadeddata', onReady, { once: true });
+      video.addEventListener('canplay', onReady, { once: true });
       video.addEventListener('error', onErr, { once: true });
       return () => {
-        video.removeEventListener('loadedmetadata', onLoadedMeta);
+        window.clearTimeout(stallTimer);
+        video.removeEventListener('loadedmetadata', onReady);
+        video.removeEventListener('loadeddata', onReady);
+        video.removeEventListener('canplay', onReady);
         video.removeEventListener('error', onErr);
       };
     }
@@ -617,11 +691,19 @@ export function PlayerPage() {
   }, []);
 
   const toggleFullscreen = useCallback(() => {
-    const el = containerRef.current;
-    if (!el) return;
+    const el = containerRef.current as (HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> | void }) | null;
+    const video = videoRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
     if (!document.fullscreenElement) {
-      void el.requestFullscreen().catch(() => undefined);
-    } else {
+      if (el?.requestFullscreen) {
+        void el.requestFullscreen().catch(() => {
+          video?.webkitEnterFullscreen?.();
+        });
+      } else if (el?.webkitRequestFullscreen) {
+        void el.webkitRequestFullscreen();
+      } else if (video?.webkitEnterFullscreen) {
+        video.webkitEnterFullscreen();
+      }
+    } else if (document.exitFullscreen) {
       void document.exitFullscreen().catch(() => undefined);
     }
   }, []);
@@ -790,6 +872,34 @@ export function PlayerPage() {
     return pairs[0] || null;
   }, [introSegments, currentTime]);
 
+  // On iOS/iPadOS WebKit, native <video> cannot demux MKV containers; surface instant external player / MP4 options
+  useEffect(() => {
+    if (!isAppleMobile || containerType !== 'mkv') return;
+    const v = videoRef.current;
+    if (v && v.readyState >= 2) return;
+    if (v && v.canPlayType('video/x-matroska')) return;
+    setBuffering(false);
+    setIosUnsupportedMkv(true);
+    setHudVisible(true);
+  }, [isAppleMobile, containerType]);
+
+  const iosCompatibleFallbackStream = useMemo(() => {
+    if (!isAppleMobile || streams.length <= 1) return null;
+    return (
+      streams.find((s) => {
+        if (!s.url || s.url === rawStreamUrl) return false;
+        const text = `${s.url} ${s.name} ${s.description}`.toLowerCase();
+        return s.badges.isHls || /\.mp4($|\?)|\.m4v($|\?)|\.m3u8($|\?)|\bmp4\b|\bhls\b/.test(text);
+      }) || null
+    );
+  }, [isAppleMobile, streams, rawStreamUrl]);
+
+  const externalPlayerUrl = resolvedDirectUrl || rawStreamUrl;
+  const externalPlayerLinks = useMemo(
+    () => (externalPlayerUrl ? buildExternalPlayerLinks(externalPlayerUrl) : []),
+    [externalPlayerUrl],
+  );
+
   if (!target) return null;
 
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
@@ -800,6 +910,7 @@ export function PlayerPage() {
       ref={containerRef}
       className={`player ${!hudVisible && playing ? 'chrome-hidden' : ''}`}
       onMouseMove={scheduleHideHud}
+      onTouchStart={scheduleHideHud}
       onClick={() => {
         if (sidePanel) setSidePanel(null);
         else scheduleHideHud();
@@ -810,9 +921,13 @@ export function PlayerPage() {
       <video
         ref={videoRef}
         style={{ objectFit: fitMode }}
+        preload="auto"
         playsInline
+        x-webkit-airplay="allow"
         onPlay={() => {
           setPlaying(true);
+          setNeedsTapToPlay(false);
+          setIosUnsupportedMkv(false);
           broadcastPartyState(false, videoRef.current?.currentTime || 0);
         }}
         onPause={() => {
@@ -821,7 +936,12 @@ export function PlayerPage() {
           broadcastPartyState(true, videoRef.current?.currentTime || 0);
         }}
         onWaiting={() => setBuffering(true)}
-        onPlaying={() => setBuffering(false)}
+        onPlaying={() => {
+          setBuffering(false);
+          setNeedsTapToPlay(false);
+        }}
+        onCanPlay={() => setBuffering(false)}
+        onLoadedData={() => setBuffering(false)}
         onTimeUpdate={() => {
           const v = videoRef.current;
           if (!v) return;
@@ -851,23 +971,86 @@ export function PlayerPage() {
         bottomPercent={playerSettings.subtitleBottomPercent}
       />
 
-      {(buffering || errorMsg) && (
+      {(buffering || errorMsg || iosUnsupportedMkv || (needsTapToPlay && !playing)) && (
         <div
           style={{
             position: 'absolute',
             inset: 0,
-            zIndex: 15,
+            zIndex: 25,
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
             justifyContent: 'center',
-            pointerEvents: errorMsg ? 'auto' : 'none',
-            background: errorMsg ? 'rgba(0,0,0,0.65)' : 'transparent',
-            padding: 24,
+            pointerEvents: errorMsg || iosUnsupportedMkv || (needsTapToPlay && !playing) ? 'auto' : 'none',
+            background: errorMsg || iosUnsupportedMkv ? 'rgba(0,0,0,0.72)' : 'transparent',
+            padding: 20,
             textAlign: 'center',
           }}
+          onClick={(e) => e.stopPropagation()}
         >
-          {errorMsg ? (
+          {iosUnsupportedMkv ? (
+            <div className="nuvio-card" style={{ padding: 22, maxWidth: 460, width: '100%' }}>
+              <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 8 }}>
+                {containerType === 'mkv' ? 'MKV Stream on iPhone / iPad' : 'iOS / iPadOS Playback Notice'}
+              </div>
+              <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 16, lineHeight: 1.45 }}>
+                {containerType === 'mkv'
+                  ? 'Apple Safari on iPhone and iPad cannot natively decode MKV containers in the browser. Open this exact stream in an iOS player (with all audio tracks & subtitles) or switch to an MP4/HLS source.'
+                  : 'Safari on iPhone/iPad could not decode this stream in-browser (likely MKV or an unsupported codec). Open it directly in an iOS player or switch sources.'}
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center', marginBottom: 14 }}>
+                {externalPlayerLinks.map((ext) => (
+                  <a
+                    key={ext.label}
+                    href={ext.href}
+                    className="nuvio-btn nuvio-btn-primary"
+                    style={{ fontSize: 13, padding: '8px 14px', textDecoration: 'none' }}
+                  >
+                    Open in {ext.label}
+                  </a>
+                ))}
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center' }}>
+                {iosCompatibleFallbackStream && (
+                  <button
+                    type="button"
+                    className="nuvio-btn nuvio-btn-glass"
+                    onClick={() => {
+                      setIosUnsupportedMkv(false);
+                      setActiveStream(iosCompatibleFallbackStream);
+                      setRawStreamUrl(iosCompatibleFallbackStream.url!);
+                      setUsingProxy(false);
+                    }}
+                  >
+                    Try MP4 / HLS Source
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="nuvio-btn nuvio-btn-glass"
+                  onClick={() => {
+                    setIosUnsupportedMkv(false);
+                    setSidePanel('sources');
+                  }}
+                >
+                  Switch Source
+                </button>
+                <button
+                  type="button"
+                  className="nuvio-btn nuvio-btn-glass"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(externalPlayerUrl);
+                    showToast('Stream URL copied', 'success');
+                  }}
+                >
+                  Copy URL
+                </button>
+                <button type="button" className="nuvio-btn nuvio-btn-glass" onClick={() => navigate(-1)}>
+                  Back
+                </button>
+              </div>
+            </div>
+          ) : errorMsg ? (
             <div className="nuvio-card" style={{ padding: 24, maxWidth: 440 }}>
               <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 8 }}>Playback Issue</div>
               <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 16 }}>{errorMsg}</div>
@@ -880,6 +1063,28 @@ export function PlayerPage() {
                 </button>
               </div>
             </div>
+          ) : needsTapToPlay && !playing ? (
+            <button
+              type="button"
+              className="nuvio-btn nuvio-btn-primary"
+              style={{
+                padding: '14px 26px',
+                borderRadius: 999,
+                fontSize: 15,
+                fontWeight: 700,
+                boxShadow: '0 10px 30px rgba(0,0,0,0.55)',
+              }}
+              onClick={() => {
+                setNeedsTapToPlay(false);
+                if (videoRef.current) {
+                  void videoRef.current.play().catch(() => {
+                    if (isAppleMobile) setIosUnsupportedMkv(true);
+                  });
+                }
+              }}
+            >
+              Tap to Play
+            </button>
           ) : (
             <Loader2 size={46} className="spin" style={{ color: '#fff', opacity: 0.9 }} />
           )}
@@ -1537,8 +1742,27 @@ export function PlayerPage() {
                   <div><strong>Provider:</strong> {activeStream?.addonName || 'Direct'}</div>
                   <div><strong>Resolution:</strong> {activeStream?.badges.resolution || 'Auto'}</div>
                   <div><strong>Mode:</strong> {usingProxy ? 'Edge Proxy (/api/stream)' : 'Direct HTTPS'}</div>
+                  {externalPlayerLinks.length > 0 && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
+                      <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+                        Open in External Player
+                      </div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                        {externalPlayerLinks.map((ext) => (
+                          <a
+                            key={ext.label}
+                            href={ext.href}
+                            className="nuvio-btn nuvio-btn-glass"
+                            style={{ fontSize: 12, padding: '6px 10px', textDecoration: 'none' }}
+                          >
+                            {ext.label}
+                          </a>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   <div style={{ wordBreak: 'break-all', color: 'var(--text-muted)', fontSize: 12 }}>
-                    {rawStreamUrl}
+                    {externalPlayerUrl}
                   </div>
                 </div>
               )}

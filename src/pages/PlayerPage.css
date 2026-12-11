@@ -436,3 +436,29 @@
   align-items: center;
   justify-content: center;
 }
+
+@media (max-width: 768px) {
+  .player {
+    --hp: 14px;
+    --slider-bottom: 16px;
+  }
+
+  .player .action-row {
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .player .action-pill {
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .player .action-pill::-webkit-scrollbar {
+    display: none;
+  }
+
+  .player .volume-slider {
+    display: none;
+  }
+}
