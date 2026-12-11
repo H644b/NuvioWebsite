@@ -8,11 +8,14 @@
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*"]
-  },
-  "routes": [
-    {
-      "pattern": "nuvio.timsfun.com",
-      "custom_domain": true
-    }
-  ]
+  }
+  // Optional: bind a custom domain on your Cloudflare account, or keep a
+  // gitignored wrangler.local.jsonc and deploy with:
+  //   npx wrangler deploy -c wrangler.local.jsonc
+  // "routes": [
+  //   {
+  //     "pattern": "nuvio.example.com",
+  //     "custom_domain": true
+  //   }
+  // ]
 }

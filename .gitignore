@@ -1,9 +1,17 @@
 node_modules/
 dist/
+coverage/
 .wrangler/
 .dev.vars
+.dev.vars.*
+!.dev.vars.example
+wrangler.local.jsonc
+wrangler.local.toml
 .env
 .env.*
+!.env.example
 .DS_Store
 *.log
 .impeccable/
+.vscode/
+.idea/

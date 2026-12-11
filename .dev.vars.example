@@ -1,0 +1,4 @@
+# Optional: TMDB v3 API key used by the Cloudflare Worker (/api/tmdb/*)
+# for metadata enrichment, cast & crew, person pages, and recommendations.
+# Users can also provide their own TMDB key inside Settings -> Integrations.
+TMDB_API_KEY=

@@ -79,6 +79,47 @@ function handleOptions(): Response {
   });
 }
 
+async function safeFetchWithRedirects(
+  initialUrl: string,
+  init: { method: string; headers: Headers; body?: ReadableStream<Uint8Array> | null },
+  maxHops = 6,
+): Promise<{ response: Response; finalUrl: string }> {
+  let currentUrl = initialUrl;
+  let method = init.method;
+  let body = init.body;
+
+  for (let hop = 0; hop <= maxHops; hop += 1) {
+    const res = await fetch(currentUrl, {
+      method,
+      headers: init.headers,
+      body: method !== 'GET' && method !== 'HEAD' ? body : undefined,
+      redirect: 'manual',
+    });
+
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('Location');
+      if (!loc || hop === maxHops) {
+        return { response: res, finalUrl: currentUrl };
+      }
+      const nextUrl = new URL(loc, currentUrl).toString();
+      const check = validateTargetUrl(nextUrl);
+      if (!check.ok) {
+        throw new Error(`Redirect target blocked: ${check.error}`);
+      }
+      if (res.status === 303 || ((res.status === 301 || res.status === 302) && method === 'POST')) {
+        method = 'GET';
+        body = undefined;
+      }
+      currentUrl = check.url.toString();
+      continue;
+    }
+
+    return { response: res, finalUrl: currentUrl };
+  }
+
+  throw new Error('Too many redirects');
+}
+
 async function fetchRangeBytes(
   targetUrl: string,
   customHeaders: Record<string, string>,
@@ -112,6 +153,10 @@ async function fetchRangeBytes(
       const loc = res.headers.get('Location');
       if (!loc) break;
       const nextUrl = new URL(loc, currentUrl);
+      const check = validateTargetUrl(nextUrl.toString());
+      if (!check.ok) {
+        throw new Error(`Redirect target blocked: ${check.error}`);
+      }
       if (nextUrl.hostname.toLowerCase().includes('slate.')) {
         return {
           bytes: new Uint8Array(0),
@@ -123,7 +168,7 @@ async function fetchRangeBytes(
           slateBody: nextUrl.searchParams.get('body') || 'Upstream redirected to an error slate.',
         };
       }
-      currentUrl = nextUrl.toString();
+      currentUrl = check.url.toString();
       continue;
     }
     break;
@@ -382,11 +427,10 @@ async function handleProxy(request: Request, url: URL): Promise<Response> {
   const hasBody = method !== 'GET' && method !== 'HEAD';
 
   try {
-    const upstreamResponse = await fetch(validated.url.toString(), {
+    const { response: upstreamResponse } = await safeFetchWithRedirects(validated.url.toString(), {
       method,
       headers: upstreamHeaders,
       body: hasBody ? request.body : undefined,
-      redirect: 'follow',
     });
 
     const resHeaders = new Headers();
@@ -430,11 +474,10 @@ async function handleStream(request: Request, url: URL): Promise<Response> {
   const method = request.method.toUpperCase() === 'HEAD' ? 'HEAD' : 'GET';
 
   try {
-    const [upstreamResponse, patches] = await Promise.all([
-      fetch(validated.url.toString(), {
+    const [{ response: upstreamResponse, finalUrl: resolvedFinalUrl }, patches] = await Promise.all([
+      safeFetchWithRedirects(validated.url.toString(), {
         method,
         headers: upstreamHeaders,
-        redirect: 'follow',
       }),
       method === 'GET' && selectedAudioTrack && Number.isFinite(selectedAudioTrack) && selectedAudioTrack > 0
         ? resolveContainerTracks(validated.url.toString(), encodedHeaders, request.headers.get('User-Agent'))
@@ -443,7 +486,7 @@ async function handleStream(request: Request, url: URL): Promise<Response> {
         : Promise.resolve([] as BytePatch[]),
     ]);
 
-    const finalUrl = upstreamResponse.url || validated.url.toString();
+    const finalUrl = resolvedFinalUrl || upstreamResponse.url || validated.url.toString();
     const contentType = upstreamResponse.headers.get('Content-Type');
 
     if (method === 'GET' && upstreamResponse.ok && isHlsPlaylist(contentType, finalUrl)) {
@@ -545,10 +588,9 @@ async function handleSubtitle(url: URL): Promise<Response> {
   });
 
   try {
-    const upstreamResponse = await fetch(validated.url.toString(), {
+    const { response: upstreamResponse } = await safeFetchWithRedirects(validated.url.toString(), {
       method: 'GET',
       headers: upstreamHeaders,
-      redirect: 'follow',
     });
 
     if (!upstreamResponse.ok) {
