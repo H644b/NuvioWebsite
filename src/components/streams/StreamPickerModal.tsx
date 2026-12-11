@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, Copy, ExternalLink, Loader2, Play, RefreshCw, Settings, Zap } from 'lucide-react';
+import { ArrowLeft, Copy, ExternalLink, Loader2, Play, RefreshCw, Settings, SlidersHorizontal, X, Zap } from 'lucide-react';
 import { useNuvio } from '../../context/NuvioContext';
 import { addonSupportsResource, fetchStreamsFromAddon } from '../../lib/addons';
 import { hasConfiguredDebrid, resolveTorrentViaDebrid } from '../../lib/debrid';
@@ -33,7 +33,17 @@ export function StreamPickerModal({
   const [streams, setStreams] = useState<NormalizedStream[]>([]);
   const [loadingProviders, setLoadingProviders] = useState<string[]>([]);
   const [providerFilter, setProviderFilter] = useState<string>('ALL');
-  const [qualityFilter, setQualityFilter] = useState<'ALL' | '4K' | '1080P'>('ALL');
+  const [qualityFilter, setQualityFilter] = useState<'ALL' | '4K' | '1080P' | '720P'>('ALL');
+  const [formatFilter, setFormatFilter] = useState<'ALL' | 'MP4_HLS' | 'MP4' | 'HLS' | 'MKV'>('ALL');
+  const [codecFilter, setCodecFilter] = useState<'ALL' | 'AVC' | 'HEVC' | 'AV1'>('ALL');
+  const [languageFilter, setLanguageFilter] = useState<string>('ALL');
+  const [onlyInstant, setOnlyInstant] = useState(false);
+  const [onlyDualAudio, setOnlyDualAudio] = useState(false);
+  const [onlyDub, setOnlyDub] = useState(false);
+  const [onlySub, setOnlySub] = useState(false);
+  const [onlyHdr, setOnlyHdr] = useState(false);
+  const [sortBy, setSortBy] = useState<'best' | 'smallest' | 'largest'>('best');
+  const [showAllFilters, setShowAllFilters] = useState(false);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [torrentFallbackStream, setTorrentFallbackStream] = useState<NormalizedStream | null>(null);
   const [customUrlOpen, setCustomUrlOpen] = useState(false);
@@ -112,22 +122,117 @@ export function StreamPickerModal({
     return list;
   }, [streams]);
 
-  const groupedStreams = useMemo(() => {
-    const filtered = streams.filter((s) => {
+  const availableLanguages = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const s of streams) {
+      for (const lang of s.badges.languages || []) {
+        counts.set(lang, (counts.get(lang) || 0) + 1);
+      }
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([lang]) => lang);
+  }, [streams]);
+
+  const formatCounts = useMemo(() => {
+    let mp4 = 0;
+    let hls = 0;
+    let mkv = 0;
+    let mp4Hls = 0;
+    for (const s of streams) {
+      const isHls = s.badges.format === 'HLS' || s.badges.isHls;
+      const isMp4 = s.badges.format === 'MP4';
+      const isMkv = s.badges.format === 'MKV';
+      if (isMp4) mp4 += 1;
+      if (isHls) hls += 1;
+      if (isMkv) mkv += 1;
+      if (isMp4 || isHls) mp4Hls += 1;
+    }
+    return { mp4, hls, mkv, mp4Hls };
+  }, [streams]);
+
+  const activeFilterCount =
+    (qualityFilter !== 'ALL' ? 1 : 0) +
+    (formatFilter !== 'ALL' ? 1 : 0) +
+    (codecFilter !== 'ALL' ? 1 : 0) +
+    (languageFilter !== 'ALL' ? 1 : 0) +
+    (onlyInstant ? 1 : 0) +
+    (onlyDualAudio ? 1 : 0) +
+    (onlyDub ? 1 : 0) +
+    (onlySub ? 1 : 0) +
+    (onlyHdr ? 1 : 0);
+
+  const resetAllFilters = useCallback(() => {
+    setProviderFilter('ALL');
+    setQualityFilter('ALL');
+    setFormatFilter('ALL');
+    setCodecFilter('ALL');
+    setLanguageFilter('ALL');
+    setOnlyInstant(false);
+    setOnlyDualAudio(false);
+    setOnlyDub(false);
+    setOnlySub(false);
+    setOnlyHdr(false);
+    setSortBy('best');
+  }, []);
+
+  const filteredStreams = useMemo(() => {
+    const list = streams.filter((s) => {
       if (providerFilter !== 'ALL' && s.addonName !== providerFilter) return false;
-      if (qualityFilter === '4K' && s.badges.resolution !== '4K') return false;
-      if (qualityFilter === '1080P' && s.badges.resolution !== '1080p') return false;
+      const res = (s.badges.resolution || '').toUpperCase();
+      if (qualityFilter === '4K' && res !== '4K') return false;
+      if (qualityFilter === '1080P' && res !== '1080P') return false;
+      if (qualityFilter === '720P' && res !== '720P') return false;
+
+      const isHls = s.badges.format === 'HLS' || s.badges.isHls;
+      const isMp4 = s.badges.format === 'MP4';
+      const isMkv = s.badges.format === 'MKV';
+      if (formatFilter === 'MP4_HLS' && !isMp4 && !isHls) return false;
+      if (formatFilter === 'MP4' && !isMp4) return false;
+      if (formatFilter === 'HLS' && !isHls) return false;
+      if (formatFilter === 'MKV' && !isMkv) return false;
+
+      if (codecFilter !== 'ALL' && s.badges.videoCodec !== codecFilter) return false;
+      if (languageFilter !== 'ALL' && !(s.badges.languages || []).includes(languageFilter)) return false;
+      if (onlyInstant && !s.badges.isCached) return false;
+      if (onlyDualAudio && !s.badges.isDualAudio) return false;
+      if (onlyDub && !s.badges.isDubbed && !s.badges.isDualAudio) return false;
+      if (onlySub && !s.badges.isSubbed && !s.badges.isDualAudio) return false;
+      if (onlyHdr && !s.badges.hdr) return false;
       return true;
     });
 
+    if (sortBy === 'smallest') {
+      return [...list].sort((a, b) => (a.badges.sizeBytes ?? Number.MAX_SAFE_INTEGER) - (b.badges.sizeBytes ?? Number.MAX_SAFE_INTEGER));
+    }
+    if (sortBy === 'largest') {
+      return [...list].sort((a, b) => (b.badges.sizeBytes ?? 0) - (a.badges.sizeBytes ?? 0));
+    }
+    return list;
+  }, [
+    streams,
+    providerFilter,
+    qualityFilter,
+    formatFilter,
+    codecFilter,
+    languageFilter,
+    onlyInstant,
+    onlyDualAudio,
+    onlyDub,
+    onlySub,
+    onlyHdr,
+    sortBy,
+  ]);
+
+  const groupedStreams = useMemo(() => {
     const groups = new Map<string, NormalizedStream[]>();
-    for (const s of filtered) {
+    for (const s of filteredStreams) {
       const existing = groups.get(s.addonName) || [];
       existing.push(s);
       groups.set(s.addonName, existing);
     }
     return Array.from(groups.entries());
-  }, [streams, providerFilter, qualityFilter]);
+  }, [filteredStreams]);
 
   const launchPlayer = (playUrl: string, chosenStream: NormalizedStream) => {
     onClose();
@@ -374,7 +479,7 @@ export function StreamPickerModal({
                 </button>
               ))}
 
-              {(['4K', '1080P'] as const).map((q) => (
+              {(['4K', '1080P', '720P'] as const).map((q) => (
                 <button
                   key={q}
                   type="button"
@@ -384,6 +489,16 @@ export function StreamPickerModal({
                   {q}
                 </button>
               ))}
+
+              <button
+                type="button"
+                className={`nuvio-pill ${showAllFilters || activeFilterCount > 0 ? 'active' : ''}`}
+                onClick={() => setShowAllFilters((v) => !v)}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+              >
+                <SlidersHorizontal size={13} />
+                Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
+              </button>
 
               <button
                 type="button"
@@ -398,6 +513,167 @@ export function StreamPickerModal({
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#969CA3' }}>
                 <Loader2 size={14} className="spin" />
                 Fetching {loadingProviders.length}...
+              </div>
+            )}
+          </div>
+
+          {/* Format & Attribute Filter Strip (always accessible for MP4 & HLS + expandable attributes) */}
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+              padding: '10px 20px 12px',
+              borderBottom: '0.5px solid rgba(255,255,255,0.07)',
+              background: 'rgba(255,255,255,0.025)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 11, fontWeight: 700, color: '#969CA3', textTransform: 'uppercase', letterSpacing: '0.06em', marginRight: 4 }}>
+                Format
+              </span>
+              {(
+                [
+                  { id: 'MP4_HLS', label: `MP4 & HLS${formatCounts.mp4Hls ? ` (${formatCounts.mp4Hls})` : ''}` },
+                  { id: 'MP4', label: `MP4${formatCounts.mp4 ? ` (${formatCounts.mp4})` : ''}` },
+                  { id: 'HLS', label: `HLS${formatCounts.hls ? ` (${formatCounts.hls})` : ''}` },
+                  { id: 'MKV', label: `MKV${formatCounts.mkv ? ` (${formatCounts.mkv})` : ''}` },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  className={`nuvio-pill ${formatFilter === f.id ? 'active' : ''}`}
+                  style={{ padding: '4px 10px', fontSize: 12 }}
+                  onClick={() => setFormatFilter((prev) => (prev === f.id ? 'ALL' : f.id))}
+                >
+                  {f.label}
+                </button>
+              ))}
+
+              <span style={{ width: 1, height: 16, background: 'rgba(255,255,255,0.12)', margin: '0 4px' }} />
+
+              <button
+                type="button"
+                className={`nuvio-pill ${onlyInstant ? 'active' : ''}`}
+                style={{ padding: '4px 10px', fontSize: 12 }}
+                onClick={() => setOnlyInstant((v) => !v)}
+              >
+                Instant
+              </button>
+              <button
+                type="button"
+                className={`nuvio-pill ${onlyDualAudio ? 'active' : ''}`}
+                style={{ padding: '4px 10px', fontSize: 12 }}
+                onClick={() => setOnlyDualAudio((v) => !v)}
+              >
+                Dual Audio
+              </button>
+              <button
+                type="button"
+                className={`nuvio-pill ${onlyHdr ? 'active' : ''}`}
+                style={{ padding: '4px 10px', fontSize: 12 }}
+                onClick={() => setOnlyHdr((v) => !v)}
+              >
+                HDR / DV
+              </button>
+
+              {(activeFilterCount > 0 || providerFilter !== 'ALL' || sortBy !== 'best') && (
+                <button
+                  type="button"
+                  onClick={resetAllFilters}
+                  style={{
+                    marginLeft: 'auto',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    fontSize: 12,
+                    fontWeight: 600,
+                    color: '#93C5FD',
+                    padding: '4px 8px',
+                    borderRadius: 999,
+                    background: 'rgba(59,130,246,0.14)',
+                  }}
+                >
+                  <X size={12} /> Clear ({filteredStreams.length}/{streams.length})
+                </button>
+              )}
+            </div>
+
+            {showAllFilters && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', paddingTop: 2 }}>
+                <span style={{ fontSize: 11, fontWeight: 700, color: '#969CA3', textTransform: 'uppercase', letterSpacing: '0.06em', marginRight: 4 }}>
+                  Audio / Codec
+                </span>
+                <button
+                  type="button"
+                  className={`nuvio-pill ${onlyDub ? 'active' : ''}`}
+                  style={{ padding: '4px 10px', fontSize: 12 }}
+                  onClick={() => setOnlyDub((v) => !v)}
+                >
+                  Dub
+                </button>
+                <button
+                  type="button"
+                  className={`nuvio-pill ${onlySub ? 'active' : ''}`}
+                  style={{ padding: '4px 10px', fontSize: 12 }}
+                  onClick={() => setOnlySub((v) => !v)}
+                >
+                  Sub
+                </button>
+                {(['AVC', 'HEVC', 'AV1'] as const).map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    className={`nuvio-pill ${codecFilter === c ? 'active' : ''}`}
+                    style={{ padding: '4px 10px', fontSize: 12 }}
+                    onClick={() => setCodecFilter((prev) => (prev === c ? 'ALL' : c))}
+                  >
+                    {c}
+                  </button>
+                ))}
+
+                {availableLanguages.length > 0 && (
+                  <>
+                    <span style={{ width: 1, height: 16, background: 'rgba(255,255,255,0.12)', margin: '0 4px' }} />
+                    <span style={{ fontSize: 11, fontWeight: 700, color: '#969CA3', textTransform: 'uppercase', letterSpacing: '0.06em', marginRight: 2 }}>
+                      Lang
+                    </span>
+                    {availableLanguages.map((lang) => (
+                      <button
+                        key={lang}
+                        type="button"
+                        className={`nuvio-pill ${languageFilter === lang ? 'active' : ''}`}
+                        style={{ padding: '4px 9px', fontSize: 11 }}
+                        onClick={() => setLanguageFilter((prev) => (prev === lang ? 'ALL' : lang))}
+                      >
+                        {lang}
+                      </button>
+                    ))}
+                  </>
+                )}
+
+                <span style={{ width: 1, height: 16, background: 'rgba(255,255,255,0.12)', margin: '0 4px' }} />
+                <span style={{ fontSize: 11, fontWeight: 700, color: '#969CA3', textTransform: 'uppercase', letterSpacing: '0.06em', marginRight: 2 }}>
+                  Sort
+                </span>
+                {(
+                  [
+                    { id: 'best', label: 'Best' },
+                    { id: 'smallest', label: 'Smallest' },
+                    { id: 'largest', label: 'Largest' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`nuvio-pill ${sortBy === opt.id ? 'active' : ''}`}
+                    style={{ padding: '4px 10px', fontSize: 12 }}
+                    onClick={() => setSortBy(opt.id)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
               </div>
             )}
           </div>
@@ -496,21 +772,29 @@ export function StreamPickerModal({
             ) : groupedStreams.length === 0 && loadingProviders.length === 0 ? (
               <div style={{ padding: '48px 16px', textAlign: 'center', color: 'var(--text-muted)' }}>
                 <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--text-primary)', marginBottom: 6 }}>
-                  No streams found
+                  {streams.length > 0 ? 'No streams match your filters' : 'No streams found'}
                 </div>
                 <div style={{ fontSize: 13, marginBottom: 18 }}>
-                  Install a Stremio stream addon or Nuvio JS plugin in Addons to fetch playable sources.
+                  {streams.length > 0
+                    ? `All ${streams.length} loaded sources were hidden by your current format or attribute filters.`
+                    : 'Install a Stremio stream addon or Nuvio JS plugin in Addons to fetch playable sources.'}
                 </div>
-                <button
-                  type="button"
-                  className="nuvio-btn nuvio-btn-primary"
-                  onClick={() => {
-                    onClose();
-                    navigate('/settings?section=services');
-                  }}
-                >
-                  Open Services &amp; Addons
-                </button>
+                {streams.length > 0 ? (
+                  <button type="button" className="nuvio-btn nuvio-btn-primary" onClick={resetAllFilters}>
+                    Reset Filters
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="nuvio-btn nuvio-btn-primary"
+                    onClick={() => {
+                      onClose();
+                      navigate('/settings?section=services');
+                    }}
+                  >
+                    Open Services &amp; Addons
+                  </button>
+                )}
               </div>
             ) : (
               groupedStreams.map(([provider, groupStreams]) => (
@@ -580,6 +864,19 @@ export function StreamPickerModal({
                               </span>
                             )}
                             {s.badges.resolution && <span className="nuvio-badge">{s.badges.resolution}</span>}
+                            {s.badges.format && (
+                              <span
+                                className="nuvio-badge"
+                                style={
+                                  s.badges.format === 'MP4' || s.badges.format === 'HLS'
+                                    ? { color: '#34D399', borderColor: 'rgba(52,211,153,0.45)', background: 'rgba(16,185,129,0.14)' }
+                                    : undefined
+                                }
+                              >
+                                {s.badges.format}
+                              </span>
+                            )}
+                            {s.badges.videoCodec && <span className="nuvio-badge">{s.badges.videoCodec}</span>}
                             {s.badges.hdr && <span className="nuvio-badge">{s.badges.hdr}</span>}
                             {s.badges.audio && <span className="nuvio-badge">{s.badges.audio}</span>}
                             {s.badges.isDualAudio && (
@@ -623,7 +920,7 @@ export function StreamPickerModal({
                                 <Zap size={11} /> Instant
                               </span>
                             )}
-                            {s.badges.isHls && <span className="nuvio-badge">HLS</span>}
+                            {s.badges.isHls && s.badges.format !== 'HLS' && <span className="nuvio-badge">HLS</span>}
                             {isBusy && <Loader2 size={14} className="spin" style={{ color: 'var(--accent)' }} />}
                           </div>
                         </div>

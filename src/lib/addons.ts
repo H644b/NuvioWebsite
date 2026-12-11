@@ -329,18 +329,51 @@ export async function fetchMetaFromAddons(
   return null;
 }
 
+const SMALL_CAPS_MAP: Record<string, string> = {
+  ᴀ: 'a', ʙ: 'b', ᴄ: 'c', ᴅ: 'd', ᴇ: 'e', ꜰ: 'f', ɢ: 'g', ʜ: 'h', ɪ: 'i',
+  ᴊ: 'j', ᴋ: 'k', ʟ: 'l', ᴍ: 'm', ɴ: 'n', ᴏ: 'o', ᴘ: 'p', ǫ: 'q', ʀ: 'r',
+  s: 's', ᴛ: 't', ᴜ: 'u', ᴠ: 'v', ᴡ: 'w', ʏ: 'y', ᴢ: 'z',
+};
+
+function normalizeStreamMetaText(input: string): string {
+  return input
+    .normalize('NFKD')
+    .replace(/[ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀᴛᴜᴠᴡʏᴢ]/g, (ch) => SMALL_CAPS_MAP[ch] || ch);
+}
+
+function parseSizeToBytes(sizeText?: string, fallbackBytes?: number): number | undefined {
+  if (typeof fallbackBytes === 'number' && Number.isFinite(fallbackBytes) && fallbackBytes > 0) {
+    return fallbackBytes;
+  }
+  if (!sizeText) return undefined;
+  const m = sizeText.match(/(\d+(?:\.\d+)?)\s*(TB|TiB|GB|GiB|MB|MiB|KB|KiB)/i);
+  if (!m) return undefined;
+  const val = Number(m[1]);
+  if (!Number.isFinite(val)) return undefined;
+  const unit = m[2].toUpperCase();
+  if (unit.startsWith('T')) return val * 1024 * 1024 * 1024 * 1024;
+  if (unit.startsWith('G')) return val * 1024 * 1024 * 1024;
+  if (unit.startsWith('M')) return val * 1024 * 1024;
+  return val * 1024;
+}
+
 export function parseStreamBadges(raw: RawStream): StreamBadges {
-  const text = [raw.name, raw.title, raw.description, raw.behaviorHints?.filename]
+  const rawText = [raw.name, raw.title, raw.description, raw.behaviorHints?.filename]
     .filter(Boolean)
     .join(' ');
+  const text = normalizeStreamMetaText(rawText);
 
   const resMatch = text.match(/\b(2160p|4K|UHD|1080p|FHD|720p|HD|480p|SD)\b/i);
   const resolution = resMatch
-    ? resMatch[1].toUpperCase() === 'UHD' || resMatch[1] === '2160p'
+    ? resMatch[1].toUpperCase() === 'UHD' || resMatch[1].toUpperCase() === '2160P'
       ? '4K'
       : resMatch[1].toUpperCase() === 'FHD'
-        ? '1080p'
-        : resMatch[1].toUpperCase()
+        ? '1080P'
+        : resMatch[1].toUpperCase() === 'HD'
+          ? '720P'
+          : resMatch[1].toUpperCase() === 'SD'
+            ? '480P'
+            : resMatch[1].toUpperCase()
     : undefined;
 
   const hdrMatch = text.match(/\b(Dolby\s*Vision|DoVi|DV|HDR10\+|HDR10|HDR|HLG)\b/i);
@@ -352,6 +385,14 @@ export function parseStreamBadges(raw: RawStream): StreamBadges {
 
   const audioMatch = text.match(/\b(Atmos|TrueHD|DTS-HD(?:\s*MA)?|DTS|EAC3|DD\+|AC3|FLAC|AAC|OPUS|7\.1|5\.1)\b/i);
   const audio = audioMatch ? audioMatch[1].toUpperCase() : undefined;
+
+  const videoCodec: StreamBadges['videoCodec'] = /\b(AV1)\b/i.test(text)
+    ? 'AV1'
+    : /\b(HEVC|H\.?265|x265)\b/i.test(text)
+      ? 'HEVC'
+      : /\b(AVC|H\.?264|x264)\b/i.test(text)
+        ? 'AVC'
+        : undefined;
 
   const hasBrowserCodec = /\b(AAC|OPUS|FLAC|MP3|VORBIS)\b/i.test(text);
   const hasUnsupportedAudio = /\b(TrueHD|DTS-HD|DTS)\b/i.test(text);
@@ -366,6 +407,7 @@ export function parseStreamBadges(raw: RawStream): StreamBadges {
     (raw.behaviorHints?.videoSize
       ? `${(raw.behaviorHints.videoSize / (1024 * 1024 * 1024)).toFixed(2)} GB`
       : undefined);
+  const sizeBytes = parseSizeToBytes(sizeText, raw.behaviorHints?.videoSize);
 
   const seederMatch = text.match(/(?:👤|seeders?:?\s*|S:\s*)(\d+)/i);
   const seeders = seederMatch ? Number(seederMatch[1]) : undefined;
@@ -395,7 +437,18 @@ export function parseStreamBadges(raw: RawStream): StreamBadges {
   const isCached = /⚡|\[\s*(?:RD|AD|PM|TB|ED)\+\s*\]|instant|cached/i.test(text);
   const isTorrent = Boolean(raw.infoHash && !raw.url);
   const url = raw.url || '';
-  const isHls = /\.m3u8($|\?)/i.test(url);
+  const filename = raw.behaviorHints?.filename || '';
+  const urlAndFile = `${url} ${filename}`;
+  const isHls = /\.m3u8($|\?)/i.test(url) || /\bHLS\b/i.test(text);
+  const format: StreamBadges['format'] = isHls
+    ? 'HLS'
+    : /\.(mp4|m4v|mov)($|\?|\b)/i.test(urlAndFile) || /\b(MP4|M4V)\b/i.test(text)
+      ? 'MP4'
+      : /\.webm($|\?|\b)/i.test(urlAndFile) || /\bWEBM\b/i.test(text)
+        ? 'WEBM'
+        : /\.mkv($|\?|\b)/i.test(urlAndFile) || /\b(MKV|REMUX)\b/i.test(text)
+          ? 'MKV'
+          : undefined;
   const isDirect = Boolean(url && !isTorrent);
 
   return {
@@ -403,7 +456,10 @@ export function parseStreamBadges(raw: RawStream): StreamBadges {
     hdr,
     audio,
     source,
+    format,
+    videoCodec,
     sizeText,
+    sizeBytes,
     seeders,
     languages,
     isDualAudio: isDualAudio || (languages ? languages.length >= 2 : false),
@@ -422,9 +478,9 @@ function computeQualityScore(badges: StreamBadges): number {
   if (badges.isDirect) score += 1000;
   if (badges.isCached) score += 500;
   if (badges.resolution === '4K') score += 400;
-  else if (badges.resolution === '1080p') score += 300;
-  else if (badges.resolution === '720p') score += 200;
-  else if (badges.resolution === '480p') score += 100;
+  else if (badges.resolution === '1080P') score += 300;
+  else if (badges.resolution === '720P') score += 200;
+  else if (badges.resolution === '480P') score += 100;
   if (badges.hdr) score += 40;
   if (badges.audio?.includes('ATMOS') || badges.audio?.includes('TRUEHD')) score += 25;
   if (badges.seeders) score += Math.min(badges.seeders, 100);

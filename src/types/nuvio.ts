@@ -192,7 +192,10 @@ export interface StreamBadges {
   hdr?: string;
   audio?: string;
   source?: string;
+  format?: 'MP4' | 'HLS' | 'MKV' | 'WEBM';
+  videoCodec?: 'AVC' | 'HEVC' | 'AV1';
   sizeText?: string;
+  sizeBytes?: number;
   seeders?: number;
   languages?: string[];
   isDualAudio?: boolean;

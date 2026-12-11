@@ -154,6 +154,8 @@ export function PlayerPage() {
   >([]);
   const [needsTapToPlay, setNeedsTapToPlay] = useState(false);
   const [iosUnsupportedMkv, setIosUnsupportedMkv] = useState(false);
+  const [sourceFormatFilter, setSourceFormatFilter] = useState<'ALL' | 'MP4_HLS' | 'MP4' | 'HLS' | 'MKV'>('ALL');
+  const [sourceDualAudioOnly, setSourceDualAudioOnly] = useState(false);
   const isAppleMobile = useMemo(() => isAppleMobileBrowser(), []);
   const pendingSeekRef = useRef<number | null>(null);
 
@@ -1377,35 +1379,115 @@ export function PlayerPage() {
             <div style={{ flex: 1, overflowY: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
               {sidePanel === 'sources' && (
                 <>
-                  {streams.filter((s) => Boolean(s.url)).map((s) => {
-                    const isCurrent = s.url === rawStreamUrl;
-                    return (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, paddingBottom: 6, borderBottom: '0.5px solid var(--border)' }}>
+                    {(
+                      [
+                        { id: 'ALL', label: 'All' },
+                        { id: 'MP4_HLS', label: 'MP4 & HLS' },
+                        { id: 'MP4', label: 'MP4' },
+                        { id: 'HLS', label: 'HLS' },
+                        { id: 'MKV', label: 'MKV' },
+                      ] as const
+                    ).map((f) => (
                       <button
-                        key={s.id}
+                        key={f.id}
                         type="button"
-                        onClick={() => {
-                          if (s.url) {
-                            setActiveStream(s);
-                            setRawStreamUrl(s.url);
-                            setSidePanel(null);
-                          }
-                        }}
-                        style={{
-                          textAlign: 'left',
-                          padding: 12,
-                          borderRadius: 14,
-                          background: isCurrent ? 'color-mix(in srgb, var(--accent) 18%, transparent)' : 'rgba(255,255,255,0.05)',
-                          border: isCurrent ? '1px solid var(--accent)' : '0.5px solid var(--border)',
-                        }}
+                        className={`nuvio-pill ${sourceFormatFilter === f.id ? 'active' : ''}`}
+                        style={{ padding: '4px 10px', fontSize: 11 }}
+                        onClick={() => setSourceFormatFilter(f.id)}
                       >
-                        <div style={{ fontSize: 13, fontWeight: 700 }}>{s.name}</div>
-                        <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>{s.description}</div>
+                        {f.label}
                       </button>
-                    );
-                  })}
-                  {streams.filter((s) => Boolean(s.url)).length === 0 && (
-                    <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>No alternate direct sources loaded.</div>
-                  )}
+                    ))}
+                    <button
+                      type="button"
+                      className={`nuvio-pill ${sourceDualAudioOnly ? 'active' : ''}`}
+                      style={{ padding: '4px 10px', fontSize: 11 }}
+                      onClick={() => setSourceDualAudioOnly((v) => !v)}
+                    >
+                      Dual Audio
+                    </button>
+                  </div>
+                  {(() => {
+                    const directStreams = streams.filter((s) => {
+                      if (!s.url) return false;
+                      const isHls = s.badges.format === 'HLS' || s.badges.isHls;
+                      const isMp4 = s.badges.format === 'MP4';
+                      const isMkv = s.badges.format === 'MKV';
+                      if (sourceFormatFilter === 'MP4_HLS' && !isMp4 && !isHls) return false;
+                      if (sourceFormatFilter === 'MP4' && !isMp4) return false;
+                      if (sourceFormatFilter === 'HLS' && !isHls) return false;
+                      if (sourceFormatFilter === 'MKV' && !isMkv) return false;
+                      if (sourceDualAudioOnly && !s.badges.isDualAudio) return false;
+                      return true;
+                    });
+                    if (directStreams.length === 0) {
+                      return (
+                        <div style={{ fontSize: 13, color: 'var(--text-muted)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                          <span>No sources match the selected filter.</span>
+                          {(sourceFormatFilter !== 'ALL' || sourceDualAudioOnly) && (
+                            <button
+                              type="button"
+                              className="nuvio-btn nuvio-btn-glass"
+                              style={{ alignSelf: 'flex-start', padding: '6px 12px', fontSize: 12 }}
+                              onClick={() => {
+                                setSourceFormatFilter('ALL');
+                                setSourceDualAudioOnly(false);
+                              }}
+                            >
+                              Reset Filters
+                            </button>
+                          )}
+                        </div>
+                      );
+                    }
+                    return directStreams.map((s) => {
+                      const isCurrent = s.url === rawStreamUrl;
+                      return (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => {
+                            if (s.url) {
+                              setActiveStream(s);
+                              setRawStreamUrl(s.url);
+                              setSidePanel(null);
+                            }
+                          }}
+                          style={{
+                            textAlign: 'left',
+                            padding: 12,
+                            borderRadius: 14,
+                            background: isCurrent ? 'color-mix(in srgb, var(--accent) 18%, transparent)' : 'rgba(255,255,255,0.05)',
+                            border: isCurrent ? '1px solid var(--accent)' : '0.5px solid var(--border)',
+                          }}
+                        >
+                          <div style={{ fontSize: 13, fontWeight: 700 }}>{s.name}</div>
+                          <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>{s.description}</div>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 8 }}>
+                            {s.badges.format && (
+                              <span
+                                className="nuvio-badge"
+                                style={
+                                  s.badges.format === 'MP4' || s.badges.format === 'HLS'
+                                    ? { color: '#34D399', borderColor: 'rgba(52,211,153,0.45)' }
+                                    : undefined
+                                }
+                              >
+                                {s.badges.format}
+                              </span>
+                            )}
+                            {s.badges.resolution && <span className="nuvio-badge">{s.badges.resolution}</span>}
+                            {s.badges.isDualAudio && <span className="nuvio-badge">Dual Audio</span>}
+                            {s.badges.languages && s.badges.languages.length > 0 && (
+                              <span className="nuvio-badge">{s.badges.languages.join(' / ')}</span>
+                            )}
+                            {s.badges.sizeText && <span className="nuvio-badge">{s.badges.sizeText}</span>}
+                          </div>
+                        </button>
+                      );
+                    });
+                  })()}
                 </>
               )}
 
