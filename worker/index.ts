@@ -1,0 +1,348 @@
+import { isHlsPlaylist, rewriteHlsManifest } from './hls';
+import { buildUpstreamHeaders, decodeCustomHeaders, validateTargetUrl } from './ssrf';
+import { convertSubtitleToVtt, decodeSubtitleBytes } from './subtitles';
+
+export interface Env {
+  ASSETS: Fetcher;
+  TMDB_API_KEY?: string;
+}
+
+const CORS_HEADERS: Record<string, string> = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, HEAD, OPTIONS',
+  'Access-Control-Allow-Headers': '*',
+  'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges, Content-Type',
+};
+
+function jsonResponse(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      ...CORS_HEADERS,
+      ...extraHeaders,
+    },
+  });
+}
+
+function handleOptions(): Response {
+  return new Response(null, {
+    status: 204,
+    headers: {
+      ...CORS_HEADERS,
+      'Access-Control-Max-Age': '86400',
+    },
+  });
+}
+
+async function handleProxy(request: Request, url: URL): Promise<Response> {
+  const targetParam = url.searchParams.get('url');
+  const validated = validateTargetUrl(targetParam);
+  if (!validated.ok) {
+    return jsonResponse({ error: validated.error }, validated.error.includes('not permitted') ? 403 : 400);
+  }
+
+  const customHeaders = decodeCustomHeaders(url.searchParams.get('h'));
+  const contentType = request.headers.get('Content-Type');
+  const authorization = request.headers.get('Authorization');
+  const accept = request.headers.get('Accept');
+  const upstreamHeaders = buildUpstreamHeaders(customHeaders, {
+    'Content-Type': contentType,
+    Authorization: authorization,
+    Accept: accept || 'application/json, text/plain, */*',
+  });
+
+  const method = request.method.toUpperCase();
+  const hasBody = method !== 'GET' && method !== 'HEAD';
+
+  try {
+    const upstreamResponse = await fetch(validated.url.toString(), {
+      method,
+      headers: upstreamHeaders,
+      body: hasBody ? request.body : undefined,
+      redirect: 'follow',
+    });
+
+    const resHeaders = new Headers();
+    const ct = upstreamResponse.headers.get('Content-Type');
+    if (ct) resHeaders.set('Content-Type', ct);
+    const cc = upstreamResponse.headers.get('Cache-Control');
+    if (cc) resHeaders.set('Cache-Control', cc);
+    for (const [k, v] of Object.entries(CORS_HEADERS)) {
+      resHeaders.set(k, v);
+    }
+
+    return new Response(upstreamResponse.body, {
+      status: upstreamResponse.status,
+      statusText: upstreamResponse.statusText,
+      headers: resHeaders,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Upstream fetch failed';
+    return jsonResponse({ error: message }, 502);
+  }
+}
+
+async function handleStream(request: Request, url: URL): Promise<Response> {
+  const targetParam = url.searchParams.get('url');
+  const encodedHeaders = url.searchParams.get('h');
+  const validated = validateTargetUrl(targetParam);
+  if (!validated.ok) {
+    return jsonResponse({ error: validated.error }, validated.error.includes('not permitted') ? 403 : 400);
+  }
+
+  const customHeaders = decodeCustomHeaders(encodedHeaders);
+  const rangeHeader = request.headers.get('Range');
+  const upstreamHeaders = buildUpstreamHeaders(customHeaders, {
+    Range: rangeHeader,
+    Accept: '*/*',
+  });
+
+  const method = request.method.toUpperCase() === 'HEAD' ? 'HEAD' : 'GET';
+
+  try {
+    const upstreamResponse = await fetch(validated.url.toString(), {
+      method,
+      headers: upstreamHeaders,
+      redirect: 'follow',
+    });
+
+    const finalUrl = upstreamResponse.url || validated.url.toString();
+    const contentType = upstreamResponse.headers.get('Content-Type');
+
+    if (method === 'GET' && upstreamResponse.ok && isHlsPlaylist(contentType, finalUrl)) {
+      const text = await upstreamResponse.text();
+      if (isHlsPlaylist(contentType, finalUrl, text.slice(0, 32))) {
+        const rewritten = rewriteHlsManifest(text, finalUrl, encodedHeaders);
+        return new Response(rewritten, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
+            'Cache-Control': 'no-cache',
+            ...CORS_HEADERS,
+          },
+        });
+      }
+      return new Response(text, {
+        status: upstreamResponse.status,
+        headers: {
+          'Content-Type': contentType || 'application/octet-stream',
+          ...CORS_HEADERS,
+        },
+      });
+    }
+
+    const resHeaders = new Headers();
+    const passHeaders = [
+      'Content-Type',
+      'Content-Length',
+      'Content-Range',
+      'Accept-Ranges',
+      'ETag',
+      'Last-Modified',
+    ];
+    for (const h of passHeaders) {
+      const v = upstreamResponse.headers.get(h);
+      if (v) resHeaders.set(h, v);
+    }
+    if (!resHeaders.has('Accept-Ranges')) {
+      resHeaders.set('Accept-Ranges', 'bytes');
+    }
+    for (const [k, v] of Object.entries(CORS_HEADERS)) {
+      resHeaders.set(k, v);
+    }
+
+    return new Response(upstreamResponse.body, {
+      status: upstreamResponse.status,
+      statusText: upstreamResponse.statusText,
+      headers: resHeaders,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Stream fetch failed';
+    return jsonResponse({ error: message }, 502);
+  }
+}
+
+async function handleSubtitle(url: URL): Promise<Response> {
+  const targetParam = url.searchParams.get('url');
+  const validated = validateTargetUrl(targetParam);
+  if (!validated.ok) {
+    return jsonResponse({ error: validated.error }, validated.error.includes('not permitted') ? 403 : 400);
+  }
+
+  const customHeaders = decodeCustomHeaders(url.searchParams.get('h'));
+  const upstreamHeaders = buildUpstreamHeaders(customHeaders, {
+    Accept: 'text/vtt, text/plain, */*',
+  });
+
+  try {
+    const upstreamResponse = await fetch(validated.url.toString(), {
+      method: 'GET',
+      headers: upstreamHeaders,
+      redirect: 'follow',
+    });
+
+    if (!upstreamResponse.ok) {
+      return jsonResponse({ error: `Upstream subtitle error ${upstreamResponse.status}` }, upstreamResponse.status);
+    }
+
+    const buffer = await upstreamResponse.arrayBuffer();
+    const rawText = decodeSubtitleBytes(buffer);
+    const vtt = convertSubtitleToVtt(rawText, validated.url.toString());
+
+    return new Response(vtt, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/vtt; charset=utf-8',
+        'Cache-Control': 'public, max-age=3600',
+        ...CORS_HEADERS,
+      },
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Subtitle fetch failed';
+    return jsonResponse({ error: message }, 502);
+  }
+}
+
+async function handleIntroDb(url: URL): Promise<Response> {
+  const imdbId = url.searchParams.get('imdbId') || url.searchParams.get('imdb_id');
+  const season = url.searchParams.get('season');
+  const episode = url.searchParams.get('episode');
+  if (!imdbId) {
+    return jsonResponse({ error: 'Missing imdbId' }, 400);
+  }
+
+  const upstream = new URL('https://api.introdb.app/segments');
+  upstream.searchParams.set('imdb_id', imdbId);
+  if (season) upstream.searchParams.set('season', season);
+  if (episode) upstream.searchParams.set('episode', episode);
+
+  try {
+    const res = await fetch(upstream.toString(), {
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) {
+      return jsonResponse({ imdb_id: imdbId, intro: null, recap: null, outro: null }, 200, {
+        'Cache-Control': 'public, max-age=600',
+      });
+    }
+    const data = await res.json();
+    return jsonResponse(data, 200, { 'Cache-Control': 'public, max-age=3600' });
+  } catch {
+    return jsonResponse({ imdb_id: imdbId, intro: null, recap: null, outro: null }, 200);
+  }
+}
+
+async function handleRatings(url: URL): Promise<Response> {
+  const tmdbId = url.searchParams.get('tmdbId');
+  const imdbId = url.searchParams.get('imdbId');
+  if (!tmdbId && !imdbId) {
+    return jsonResponse({ error: 'Missing tmdbId or imdbId' }, 400);
+  }
+
+  const targets: string[] = [];
+  if (tmdbId) {
+    targets.push(`https://seriesgraph.com/api/shows/${encodeURIComponent(tmdbId)}/season-ratings`);
+  }
+  if (imdbId) {
+    targets.push(`https://imdb.tapframe.space/api/shows/${encodeURIComponent(imdbId)}/season-ratings`);
+  }
+
+  for (const target of targets) {
+    try {
+      const res = await fetch(target, { headers: { Accept: 'application/json' } });
+      if (res.ok) {
+        const data = await res.json();
+        return jsonResponse(data, 200, { 'Cache-Control': 'public, max-age=3600' });
+      }
+    } catch {
+      // Try next ratings provider
+    }
+  }
+
+  return jsonResponse([], 200, { 'Cache-Control': 'public, max-age=300' });
+}
+
+async function handleTmdb(request: Request, url: URL, env: Env): Promise<Response> {
+  const userKey = request.headers.get('X-TMDB-Key')?.trim();
+  const apiKey = userKey || env.TMDB_API_KEY?.trim();
+  if (!apiKey) {
+    return jsonResponse({ disabled: true, results: [] }, 200, {
+      'Cache-Control': 'no-store',
+    });
+  }
+
+  const tmdbPath = url.pathname.replace(/^\/api\/tmdb\/?/, '');
+  const upstream = new URL(`https://api.themoviedb.org/3/${tmdbPath}`);
+  url.searchParams.forEach((value, key) => {
+    if (key !== 'api_key') upstream.searchParams.set(key, value);
+  });
+  upstream.searchParams.set('api_key', apiKey);
+
+  try {
+    const res = await fetch(upstream.toString(), {
+      headers: { Accept: 'application/json' },
+    });
+    const body = await res.text();
+    return new Response(body, {
+      status: res.status,
+      headers: {
+        'Content-Type': res.headers.get('Content-Type') || 'application/json; charset=utf-8',
+        'Cache-Control': res.ok ? 'public, max-age=1800' : 'no-store',
+        ...CORS_HEADERS,
+      },
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'TMDB request failed';
+    return jsonResponse({ error: message }, 502);
+  }
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+
+    if (url.pathname.startsWith('/api/')) {
+      if (request.method === 'OPTIONS') {
+        return handleOptions();
+      }
+
+      if (url.pathname === '/api/health') {
+        return jsonResponse({
+          ok: true,
+          service: 'nuvio-web',
+          timestamp: new Date().toISOString(),
+          tmdbConfigured: Boolean(env.TMDB_API_KEY),
+        });
+      }
+
+      if (url.pathname === '/api/proxy') {
+        return handleProxy(request, url);
+      }
+
+      if (url.pathname === '/api/stream') {
+        return handleStream(request, url);
+      }
+
+      if (url.pathname === '/api/subtitle') {
+        return handleSubtitle(url);
+      }
+
+      if (url.pathname === '/api/introdb') {
+        return handleIntroDb(url);
+      }
+
+      if (url.pathname === '/api/ratings') {
+        return handleRatings(url);
+      }
+
+      if (url.pathname.startsWith('/api/tmdb')) {
+        return handleTmdb(request, url, env);
+      }
+
+      return jsonResponse({ error: 'Not found' }, 404);
+    }
+
+    return env.ASSETS.fetch(request);
+  },
+};

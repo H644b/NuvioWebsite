@@ -1,0 +1,340 @@
+@font-face {
+  font-family: "Nuvio JetBrains Sans";
+  src: url("/fonts/jetbrains_sans_regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Nuvio JetBrains Sans";
+  src: url("/fonts/jetbrains_sans_semibold.ttf") format("truetype");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Nuvio JetBrains Sans";
+  src: url("/fonts/jetbrains_sans_bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --bg: #0D0D0D;
+  --bg-elevated: #1A1A1A;
+  --bg-card: #222222;
+  --text-primary: #F5F7F8;
+  --text-secondary: rgba(245, 247, 248, 0.72);
+  --text-muted: #969CA3;
+  --border: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --accent: #F5F5F5;
+  --accent-variant: #E0E0E0;
+  --on-accent: #111111;
+  --focus-ring: #FFFFFF;
+  --focus-bg: #303030;
+  --accent-gradient: linear-gradient(135deg, #FFFFFF, #BDBDBD);
+  --error: #E36A8A;
+  --success: #22D37C;
+  --warning: #FB8C00;
+  --ease-nuvio: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --sidebar-width: 78px;
+  --sidebar-expanded: 224px;
+  color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  min-height: 100%;
+  background: var(--bg);
+  color: var(--text-primary);
+  font-family: "Nuvio JetBrains Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow-x: hidden;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  border: 0;
+  background: transparent;
+  padding: 0;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+/* NuvioDesktop Thin Dark Scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.3);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+/* Shared Glass & Surface Utilities */
+.nuvio-glass {
+  background: rgba(20, 20, 24, 0.68);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+}
+
+.nuvio-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+}
+
+.nuvio-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 18px;
+  border-radius: 9999px;
+  font-size: 14px;
+  font-weight: 600;
+  transition: transform 150ms var(--ease-nuvio), background-color 150ms var(--ease-nuvio), border-color 150ms var(--ease-nuvio), opacity 150ms var(--ease-nuvio);
+  white-space: nowrap;
+}
+
+.nuvio-btn:active {
+  transform: scale(0.97);
+}
+
+.nuvio-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.nuvio-btn-primary {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.nuvio-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+  transform: translateY(-1px);
+}
+
+.nuvio-btn-glass {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-primary);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(12px);
+}
+
+.nuvio-btn-glass:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.nuvio-btn-ghost {
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.nuvio-btn-ghost:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+}
+
+.nuvio-input {
+  width: 100%;
+  height: 44px;
+  padding: 0 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-primary);
+  font-size: 14px;
+  outline: none;
+  transition: border-color 160ms var(--ease-nuvio), background-color 160ms var(--ease-nuvio);
+}
+
+.nuvio-input:focus {
+  border-color: var(--focus-ring);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.nuvio-input::placeholder {
+  color: var(--text-muted);
+}
+
+.nuvio-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 9999px;
+  font-size: 13px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-secondary);
+  transition: all 150ms var(--ease-nuvio);
+  white-space: nowrap;
+}
+
+.nuvio-pill:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-primary);
+}
+
+.nuvio-pill.active {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: transparent;
+}
+
+.nuvio-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--text-primary);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.nuvio-badge-accent {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+/* Skeleton Shimmer */
+@keyframes nuvioShimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.nuvio-skeleton {
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.04) 25%,
+    rgba(255, 255, 255, 0.09) 50%,
+    rgba(255, 255, 255, 0.04) 75%
+  );
+  background-size: 200% 100%;
+  animation: nuvioShimmer 1.6s infinite linear;
+  border-radius: 12px;
+}
+
+/* Modal Backdrop & Dialog */
+.nuvio-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  background: rgba(0, 0, 0, 0.76);
+  backdrop-filter: blur(10px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.nuvio-modal {
+  width: 100%;
+  max-width: 680px;
+  max-height: min(86vh, 840px);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 22px;
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.65);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* Hide scrollbars on horizontal rails while keeping scrollability */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@keyframes nuvioSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin {
+  animation: nuvioSpin 0.9s linear infinite;
+}
+
+/* Page Container */
+.nuvio-page {
+  padding: 28px 36px 90px;
+  max-width: 1720px;
+  margin: 0 auto;
+}
+
+.nuvio-page.with-topbar {
+  padding-top: 84px;
+}
+
+@media (max-width: 768px) {
+  .nuvio-page {
+    padding: 18px 16px 104px;
+  }
+  .nuvio-page.with-topbar {
+    padding-top: 74px;
+  }
+}
