@@ -1,6 +1,13 @@
 import { isHlsPlaylist, rewriteHlsManifest } from './hls';
 import { buildUpstreamHeaders, decodeCustomHeaders, validateTargetUrl } from './ssrf';
 import { convertSubtitleToVtt, decodeSubtitleBytes } from './subtitles';
+import {
+  computeAudioTrackPatches,
+  parseMkvTracks,
+  parseMp4Tracks,
+  type BytePatch,
+  type ParsedContainerTracks,
+} from './tracks';
 
 export interface Env {
   ASSETS: Fetcher;
@@ -13,6 +20,9 @@ const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Headers': '*',
   'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges, Content-Type',
 };
+
+const TRACKS_CACHE_TTL_MS = 5 * 60_000;
+const tracksCache = new Map<string, { expiresAt: number; data: ParsedContainerTracks }>();
 
 function jsonResponse(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(data), {
@@ -33,6 +43,160 @@ function handleOptions(): Response {
       'Access-Control-Max-Age': '86400',
     },
   });
+}
+
+async function fetchRangeBytes(
+  targetUrl: string,
+  customHeaders: Record<string, string>,
+  start: number,
+  end: number,
+): Promise<{ bytes: Uint8Array; totalSize: number | null; rangeStart: number }> {
+  const upstreamHeaders = buildUpstreamHeaders(customHeaders, {
+    Range: `bytes=${start}-${end}`,
+    Accept: '*/*',
+  });
+  const res = await fetch(targetUrl, {
+    method: 'GET',
+    headers: upstreamHeaders,
+    redirect: 'follow',
+  });
+  if (!res.ok) {
+    throw new Error(`Upstream range request failed (${res.status})`);
+  }
+  const cr = res.headers.get('Content-Range');
+  let totalSize: number | null = null;
+  let rangeStart = start;
+  if (cr) {
+    const m = cr.match(/bytes\s+(\d+)-(\d+)\/(\d+|\*)/i);
+    if (m) {
+      rangeStart = Number(m[1]);
+      if (m[3] !== '*') totalSize = Number(m[3]);
+    }
+  }
+  const ab = await res.arrayBuffer();
+  return { bytes: new Uint8Array(ab), totalSize, rangeStart };
+}
+
+async function resolveContainerTracks(
+  targetUrl: string,
+  encodedHeaders: string | null,
+): Promise<ParsedContainerTracks> {
+  const cacheKey = `${targetUrl}|${encodedHeaders || ''}`;
+  const cached = tracksCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+
+  const customHeaders = decodeCustomHeaders(encodedHeaders);
+  const head = await fetchRangeBytes(targetUrl, customHeaders, 0, 262_143);
+
+  let parsed = parseMkvTracks(head.bytes, 0);
+  if (parsed && parsed.audioTracks.length === 0 && parsed.seekTracksOffset && parsed.seekTracksOffset > 260_000) {
+    try {
+      const tail = await fetchRangeBytes(
+        targetUrl,
+        customHeaders,
+        parsed.seekTracksOffset,
+        parsed.seekTracksOffset + 65_535,
+      );
+      const tailParsed = parseMkvTracks(tail.bytes, tail.rangeStart);
+      if (tailParsed && tailParsed.audioTracks.length > 0) {
+        parsed = tailParsed;
+      }
+    } catch {
+      // Keep original
+    }
+  }
+
+  if (!parsed) {
+    parsed = parseMp4Tracks(head.bytes, 0);
+    if (!parsed && head.totalSize && head.totalSize > 262_144) {
+      try {
+        const tailStart = Math.max(0, head.totalSize - 262_144);
+        const tail = await fetchRangeBytes(targetUrl, customHeaders, tailStart, head.totalSize - 1);
+        parsed = parseMp4Tracks(tail.bytes, tail.rangeStart);
+      } catch {
+        // Ignore EOF scan error
+      }
+    }
+  }
+
+  const result: ParsedContainerTracks = parsed || {
+    container: 'unknown',
+    audioTracks: [],
+    subtitleTracks: [],
+  };
+
+  if (tracksCache.size > 60) {
+    const firstKey = tracksCache.keys().next().value;
+    if (firstKey) tracksCache.delete(firstKey);
+  }
+  tracksCache.set(cacheKey, { expiresAt: Date.now() + TRACKS_CACHE_TTL_MS, data: result });
+  return result;
+}
+
+function createBytePatchTransform(rangeStart: number, patches: BytePatch[]): TransformStream<Uint8Array, Uint8Array> {
+  let cursor = rangeStart;
+  return new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      const chunkStart = cursor;
+      const chunkEnd = cursor + chunk.length - 1;
+      cursor += chunk.length;
+
+      let copy: Uint8Array | null = null;
+      for (const p of patches) {
+        if (p.offset >= chunkStart && p.offset <= chunkEnd) {
+          if (!copy) copy = new Uint8Array(chunk);
+          copy[p.offset - chunkStart] = p.value;
+        }
+      }
+      controller.enqueue(copy || chunk);
+    },
+  });
+}
+
+async function handleTracks(url: URL): Promise<Response> {
+  const targetParam = url.searchParams.get('url');
+  const encodedHeaders = url.searchParams.get('h');
+  const validated = validateTargetUrl(targetParam);
+  if (!validated.ok) {
+    return jsonResponse({ error: validated.error }, validated.error.includes('not permitted') ? 403 : 400);
+  }
+
+  try {
+    const parsed = await resolveContainerTracks(validated.url.toString(), encodedHeaders);
+    return jsonResponse(
+      {
+        container: parsed.container,
+        audioTracks: parsed.audioTracks.map((t) => ({
+          trackNumber: t.trackNumber,
+          language: t.language,
+          languageCode: t.languageCode,
+          name: t.name,
+          codecLabel: t.codecLabel,
+          channels: t.channels,
+          isDefault: t.isDefault,
+          browserSupported: t.browserSupported,
+        })),
+        subtitleTracks: parsed.subtitleTracks.map((t) => ({
+          trackNumber: t.trackNumber,
+          language: t.language,
+          languageCode: t.languageCode,
+          name: t.name,
+          codecLabel: t.codecLabel,
+          isDefault: t.isDefault,
+          isForced: t.isForced,
+        })),
+      },
+      200,
+      { 'Cache-Control': 'public, max-age=300' },
+    );
+  } catch (error) {
+    return jsonResponse(
+      { container: 'unknown', audioTracks: [], subtitleTracks: [], error: String(error) },
+      200,
+    );
+  }
 }
 
 async function handleProxy(request: Request, url: URL): Promise<Response> {
@@ -86,6 +250,9 @@ async function handleProxy(request: Request, url: URL): Promise<Response> {
 async function handleStream(request: Request, url: URL): Promise<Response> {
   const targetParam = url.searchParams.get('url');
   const encodedHeaders = url.searchParams.get('h');
+  const audioTrackParam = url.searchParams.get('audioTrack');
+  const selectedAudioTrack = audioTrackParam ? Number(audioTrackParam) : null;
+
   const validated = validateTargetUrl(targetParam);
   if (!validated.ok) {
     return jsonResponse({ error: validated.error }, validated.error.includes('not permitted') ? 403 : 400);
@@ -101,11 +268,18 @@ async function handleStream(request: Request, url: URL): Promise<Response> {
   const method = request.method.toUpperCase() === 'HEAD' ? 'HEAD' : 'GET';
 
   try {
-    const upstreamResponse = await fetch(validated.url.toString(), {
-      method,
-      headers: upstreamHeaders,
-      redirect: 'follow',
-    });
+    const [upstreamResponse, patches] = await Promise.all([
+      fetch(validated.url.toString(), {
+        method,
+        headers: upstreamHeaders,
+        redirect: 'follow',
+      }),
+      method === 'GET' && selectedAudioTrack && Number.isFinite(selectedAudioTrack) && selectedAudioTrack > 0
+        ? resolveContainerTracks(validated.url.toString(), encodedHeaders)
+            .then((parsed) => computeAudioTrackPatches(parsed, selectedAudioTrack))
+            .catch(() => [] as BytePatch[])
+        : Promise.resolve([] as BytePatch[]),
+    ]);
 
     const finalUrl = upstreamResponse.url || validated.url.toString();
     const contentType = upstreamResponse.headers.get('Content-Type');
@@ -148,11 +322,36 @@ async function handleStream(request: Request, url: URL): Promise<Response> {
     if (!resHeaders.has('Accept-Ranges')) {
       resHeaders.set('Accept-Ranges', 'bytes');
     }
+    if (selectedAudioTrack) {
+      resHeaders.set('Cache-Control', 'private, max-age=60');
+    }
     for (const [k, v] of Object.entries(CORS_HEADERS)) {
       resHeaders.set(k, v);
     }
 
-    return new Response(upstreamResponse.body, {
+    let body: ReadableStream<Uint8Array> | null = upstreamResponse.body;
+    if (body && patches.length > 0 && upstreamResponse.ok) {
+      const cr = upstreamResponse.headers.get('Content-Range');
+      let rangeStart = 0;
+      let rangeEnd = Number.MAX_SAFE_INTEGER;
+      if (cr) {
+        const m = cr.match(/bytes\s+(\d+)-(\d+)\//i);
+        if (m) {
+          rangeStart = Number(m[1]);
+          rangeEnd = Number(m[2]);
+        }
+      } else {
+        const cl = upstreamResponse.headers.get('Content-Length');
+        if (cl) rangeEnd = Number(cl) - 1;
+      }
+
+      const relevant = patches.filter((p) => p.offset >= rangeStart && p.offset <= rangeEnd);
+      if (relevant.length > 0) {
+        body = body.pipeThrough(createBytePatchTransform(rangeStart, relevant));
+      }
+    }
+
+    return new Response(body, {
       status: upstreamResponse.status,
       statusText: upstreamResponse.statusText,
       headers: resHeaders,
@@ -314,6 +513,10 @@ export default {
           timestamp: new Date().toISOString(),
           tmdbConfigured: Boolean(env.TMDB_API_KEY),
         });
+      }
+
+      if (url.pathname === '/api/tracks') {
+        return handleTracks(url);
       }
 
       if (url.pathname === '/api/proxy') {

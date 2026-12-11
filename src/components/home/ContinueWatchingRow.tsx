@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Info, Trash2 } from 'lucide-react';
 import { useNuvio } from '../../context/NuvioContext';
 import type { WatchProgressEntry } from '../../types/nuvio';
+import { HorizontalShelf } from './HorizontalShelf';
 
 function formatRemainingText(durationMs: number, positionMs: number): string | null {
   if (durationMs <= 0) {
@@ -14,27 +15,80 @@ function formatRemainingText(durationMs: number, positionMs: number): string | n
   return hours > 0 ? `${hours}h ${mins}m left` : `${remainingMinutes}m left`;
 }
 
+interface ContinueCardModel {
+  entry: WatchProgressEntry;
+  isUpNext: boolean;
+}
+
 export function ContinueWatchingRow({
   onSelectEntry,
 }: {
   onSelectEntry: (entry: WatchProgressEntry) => void;
 }) {
   const navigate = useNavigate();
-  const { watchProgress, removeProgress } = useNuvio();
+  const { getEnrichedMeta, watchProgress, removeProgress } = useNuvio();
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
 
-  // Deduplicate per contentId (keep most recently watched)
+  // Deduplicate per contentId (keep most recently watched) and resolve Up Next for completed series episodes
   const activeItems = (() => {
     const byContent = new Map<string, WatchProgressEntry>();
-    const sorted = [...watchProgress]
-      .filter((p) => p.durationMs <= 0 || p.positionMs / p.durationMs < 0.94)
-      .sort((a, b) => b.lastUpdatedEpochMs - a.lastUpdatedEpochMs);
+    const sorted = [...watchProgress].sort((a, b) => b.lastUpdatedEpochMs - a.lastUpdatedEpochMs);
     for (const p of sorted) {
       if (!byContent.has(p.contentId)) {
         byContent.set(p.contentId, p);
       }
     }
-    return Array.from(byContent.values()).slice(0, 16);
+
+    const cards: ContinueCardModel[] = [];
+    const now = Date.now();
+    for (const p of byContent.values()) {
+      const ratio = p.durationMs > 0 ? p.positionMs / p.durationMs : 0;
+      if (ratio < 0.94) {
+        cards.push({ entry: p, isUpNext: false });
+      } else if (
+        (p.contentType === 'series' || p.contentType === 'anime' || typeof p.season === 'number') &&
+        typeof p.season === 'number' &&
+        typeof p.episode === 'number'
+      ) {
+        const meta = getEnrichedMeta(p.contentType, p.contentId);
+        const videos = meta?.videos;
+        if (videos && videos.length > 0) {
+          const ordered = [...videos]
+            .filter((v) => typeof v.season === 'number' && typeof v.episode === 'number' && (v.season ?? 0) > 0)
+            .sort((a, b) => ((a.season ?? 0) - (b.season ?? 0)) || ((a.episode ?? 0) - (b.episode ?? 0)));
+          const nextEp = ordered.find(
+            (v) =>
+              ((v.season === p.season && (v.episode ?? 0) > p.episode!) ||
+                (v.season ?? 0) > p.season!) &&
+              (!v.released || new Date(v.released).getTime() <= now),
+          );
+          if (nextEp) {
+            cards.push({
+              isUpNext: true,
+              entry: {
+                progressKey: `${p.contentId}:${nextEp.id}`,
+                contentId: p.contentId,
+                contentType: p.contentType,
+                videoId: nextEp.id,
+                season: nextEp.season,
+                episode: nextEp.episode,
+                positionMs: 0,
+                durationMs: 0,
+                lastUpdatedEpochMs: p.lastUpdatedEpochMs,
+                title: p.title || meta?.title,
+                poster: p.poster || meta?.poster,
+                background: p.background || meta?.background,
+                logo: p.logo || meta?.logo,
+                imdbId: p.imdbId || meta?.imdbId,
+                episodeTitle: nextEp.title,
+                episodeThumbnail: nextEp.thumbnail,
+              },
+            });
+          }
+        }
+      }
+    }
+    return cards.slice(0, 20);
   })();
 
   if (activeItems.length === 0) return null;
@@ -47,21 +101,16 @@ export function ContinueWatchingRow({
         </h2>
       </div>
 
-      <div
-        className="no-scrollbar"
-        style={{
-          display: 'flex',
-          gap: 16,
-          overflowX: 'auto',
-          padding: '4px 44px 10px',
-        }}
-      >
-        {activeItems.map((entry) => {
-          const pct =
-            entry.durationMs > 0
+      <HorizontalShelf gap={16} padding="4px 44px 10px" label="Continue Watching">
+        {activeItems.map(({ entry, isUpNext }) => {
+          const pct = isUpNext
+            ? 0
+            : entry.durationMs > 0
               ? Math.max(2, Math.min(100, Math.round((entry.positionMs / entry.durationMs) * 100)))
               : 5;
-          const badgeText = formatRemainingText(entry.durationMs, entry.positionMs) || 'Resume';
+          const badgeText = isUpNext
+            ? 'Up Next'
+            : formatRemainingText(entry.durationMs, entry.positionMs) || 'Resume';
           const isHovered = hoveredKey === entry.progressKey;
           const artworkUrl = entry.episodeThumbnail || entry.background || entry.poster;
 
@@ -158,35 +207,37 @@ export function ContinueWatchingRow({
                       >
                         <Info size={12} />
                       </button>
-                      <button
-                        type="button"
-                        title="Remove"
-                        aria-label="Remove"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          removeProgress(entry.progressKey);
-                        }}
-                        style={{
-                          width: 24,
-                          height: 24,
-                          borderRadius: 6,
-                          background: 'rgba(13,13,13,0.82)',
-                          color: '#fff',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                        }}
-                      >
-                        <Trash2 size={12} />
-                      </button>
+                      {!isUpNext && (
+                        <button
+                          type="button"
+                          title="Remove"
+                          aria-label="Remove"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            removeProgress(entry.progressKey);
+                          }}
+                          style={{
+                            width: 24,
+                            height: 24,
+                            borderRadius: 6,
+                            background: 'rgba(13,13,13,0.82)',
+                            color: '#fff',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      )}
                     </>
                   )}
                   <span
                     style={{
                       padding: '3px 7px',
                       borderRadius: 4,
-                      background: 'rgba(13, 13, 13, 0.84)',
-                      color: '#FFFFFF',
+                      background: isUpNext ? 'var(--accent)' : 'rgba(13, 13, 13, 0.84)',
+                      color: isUpNext ? 'var(--on-accent)' : '#FFFFFF',
                       fontSize: 11,
                       fontWeight: 700,
                       lineHeight: '14px',
@@ -244,25 +295,27 @@ export function ContinueWatchingRow({
                 </div>
 
                 {/* Inset progress bar matching ContinueWatchingCard */}
-                <div
-                  style={{
-                    position: 'absolute',
-                    left: 9,
-                    right: 9,
-                    bottom: 4,
-                    height: 3,
-                    borderRadius: 999,
-                    background: 'rgba(255,255,255,0.22)',
-                    overflow: 'hidden',
-                  }}
-                >
-                  <div style={{ width: `${pct}%`, height: '100%', background: 'var(--accent)', borderRadius: 999 }} />
-                </div>
+                {pct > 0 && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      left: 9,
+                      right: 9,
+                      bottom: 4,
+                      height: 3,
+                      borderRadius: 999,
+                      background: 'rgba(255,255,255,0.22)',
+                      overflow: 'hidden',
+                    }}
+                  >
+                    <div style={{ width: `${pct}%`, height: '100%', background: 'var(--accent)', borderRadius: 999 }} />
+                  </div>
+                )}
               </div>
             </div>
           );
         })}
-      </div>
+      </HorizontalShelf>
     </section>
   );
 }

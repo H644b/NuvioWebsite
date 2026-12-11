@@ -194,6 +194,11 @@ export interface StreamBadges {
   source?: string;
   sizeText?: string;
   seeders?: number;
+  languages?: string[];
+  isDualAudio?: boolean;
+  isDubbed?: boolean;
+  isSubbed?: boolean;
+  browserAudioRisk?: boolean;
   isCached: boolean;
   isTorrent: boolean;
   isHls: boolean;
@@ -263,6 +268,7 @@ export interface EnrichedMetaRecord {
     episode?: number;
     title?: string;
     thumbnail?: string;
+    released?: string;
   }>;
   updatedAt: number;
 }

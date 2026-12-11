@@ -111,7 +111,11 @@ export function buildProxyUrl(targetUrl: string, headers?: Record<string, string
   return `/api/proxy?${params.toString()}`;
 }
 
-export function buildStreamProxyUrl(targetUrl: string, headers?: Record<string, string>): string {
+export function buildStreamProxyUrl(
+  targetUrl: string,
+  headers?: Record<string, string>,
+  audioTrack?: number,
+): string {
   const params = new URLSearchParams();
   params.set('url', targetUrl);
   if (headers && Object.keys(headers).length > 0) {
@@ -124,7 +128,26 @@ export function buildStreamProxyUrl(targetUrl: string, headers?: Record<string, 
     const b64 = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     params.set('h', b64);
   }
+  if (typeof audioTrack === 'number' && Number.isFinite(audioTrack) && audioTrack > 0) {
+    params.set('audioTrack', String(audioTrack));
+  }
   return `/api/stream?${params.toString()}`;
+}
+
+export function buildTracksUrl(targetUrl: string, headers?: Record<string, string>): string {
+  const params = new URLSearchParams();
+  params.set('url', targetUrl);
+  if (headers && Object.keys(headers).length > 0) {
+    const json = JSON.stringify(headers);
+    const bytes = new TextEncoder().encode(json);
+    let binary = '';
+    bytes.forEach((b) => {
+      binary += String.fromCharCode(b);
+    });
+    const b64 = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    params.set('h', b64);
+  }
+  return `/api/tracks?${params.toString()}`;
 }
 
 export function buildSubtitleProxyUrl(targetUrl: string, headers?: Record<string, string>): string {
@@ -240,23 +263,62 @@ export async function fetchMetaFromAddons(
   type: ContentType,
   id: string,
 ): Promise<MetaDetails | null> {
-  const candidates = addons.filter((a) => a.enabled && addonSupportsResource(a.manifest, 'meta', type, id));
+  const attempts: Array<{ addon: ManagedAddon; queryType: string }> = [];
+  const seen = new Set<string>();
+
+  const addAttempt = (addon: ManagedAddon, queryType: string) => {
+    const key = `${addon.manifestUrl}::${queryType}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    attempts.push({ addon, queryType });
+  };
+
+  // 1. Exact resource+type+prefix matches
+  for (const addon of addons) {
+    if (!addon.enabled || !addon.manifest) continue;
+    if (addonSupportsResource(addon.manifest, 'meta', type, id)) {
+      addAttempt(addon, type);
+    }
+  }
+
+  // 2. Alternate types (helpful for anime mal:/kitsu:/anilist: stored as 'series' vs 'anime')
+  const isAnimePrefix = /^(mal|kitsu|anilist|anidb):/i.test(id);
+  const altTypes = isAnimePrefix ? ['anime', 'series', 'movie'] : ['series', 'movie', 'anime'];
+  for (const altType of altTypes) {
+    for (const addon of addons) {
+      if (!addon.enabled || !addon.manifest) continue;
+      if (addonSupportsResource(addon.manifest, 'meta', altType, id)) {
+        addAttempt(addon, altType);
+      }
+    }
+  }
+
+  // 3. Any enabled meta addon regardless of idPrefix (e.g. AIOMetadata supporting custom prefixes)
+  for (const addon of addons) {
+    if (!addon.enabled || !addon.manifest) continue;
+    if (addonSupportsResource(addon.manifest, 'meta')) {
+      addAttempt(addon, type);
+    }
+  }
+
+  // 4. Cinemeta fallback (especially for tt... IDs when user uses AIOMetadata or Cinemeta isn't installed)
   const fallbackCinemeta: ManagedAddon = {
     manifestUrl: 'https://v3-cinemeta.strem.io/manifest.json',
     enabled: true,
     isRefreshing: false,
   };
-  const targets = candidates.length > 0 ? candidates : [fallbackCinemeta];
+  addAttempt(fallbackCinemeta, type);
+  if (type !== 'series') addAttempt(fallbackCinemeta, 'series');
 
-  for (const addon of targets) {
+  for (const { addon, queryType } of attempts) {
     try {
-      const url = buildAddonResourceUrl(addon.manifestUrl, 'meta', type, id);
+      const url = buildAddonResourceUrl(addon.manifestUrl, 'meta', queryType, id);
       const res = await fetchAddonJson<{ meta?: MetaDetails }>(url);
       if (res.meta && res.meta.name) {
         return {
           ...res.meta,
           id: res.meta.id || id,
-          type: res.meta.type || type,
+          type: res.meta.type || queryType,
           addonBaseUrl: addonTransportBaseUrl(addon.manifestUrl),
         };
       }
@@ -288,8 +350,12 @@ export function parseStreamBadges(raw: RawStream): StreamBadges {
       : hdrMatch[1].toUpperCase()
     : undefined;
 
-  const audioMatch = text.match(/\b(Atmos|TrueHD|DTS-HD(?:\s*MA)?|DTS|EAC3|DD\+|AC3|FLAC|AAC|7\.1|5\.1)\b/i);
+  const audioMatch = text.match(/\b(Atmos|TrueHD|DTS-HD(?:\s*MA)?|DTS|EAC3|DD\+|AC3|FLAC|AAC|OPUS|7\.1|5\.1)\b/i);
   const audio = audioMatch ? audioMatch[1].toUpperCase() : undefined;
+
+  const hasBrowserCodec = /\b(AAC|OPUS|FLAC|MP3|VORBIS)\b/i.test(text);
+  const hasUnsupportedAudio = /\b(TrueHD|DTS-HD|DTS)\b/i.test(text);
+  const browserAudioRisk = hasUnsupportedAudio && !hasBrowserCodec;
 
   const srcMatch = text.match(/\b(REMUX|BluRay|BDRip|WEB-DL|WEBRip|HDTV|CAM)\b/i);
   const source = srcMatch ? srcMatch[1].toUpperCase() : undefined;
@@ -304,6 +370,28 @@ export function parseStreamBadges(raw: RawStream): StreamBadges {
   const seederMatch = text.match(/(?:👤|seeders?:?\s*|S:\s*)(\d+)/i);
   const seeders = seederMatch ? Number(seederMatch[1]) : undefined;
 
+  const isDualAudio = /\b(Dual[\s._-]*Audio|Multi[\s._-]*Audio)\b/i.test(text);
+  const isDubbed = /\b(Dubbed|DUB)\b/i.test(text);
+  const isSubbed = /\b(Subbed|SUB)\b/i.test(text);
+
+  const langSet = new Set<string>();
+  const langChecks: Array<[RegExp, string]> = [
+    [/\b(JPN|JP|JA|Japanese)\b/i, 'JA'],
+    [/\b(ENG|EN|English)\b/i, 'EN'],
+    [/\b(SPA|ES|Spanish|Latino|Castellano)\b/i, 'ES'],
+    [/\b(FRE|FRA|FR|French)\b/i, 'FR'],
+    [/\b(GER|DEU|DE|German)\b/i, 'DE'],
+    [/\b(ITA|IT|Italian)\b/i, 'IT'],
+    [/\b(POR|PT|Portuguese)\b/i, 'PT'],
+    [/\b(KOR|KO|Korean)\b/i, 'KO'],
+    [/\b(CHI|ZHO|ZH|Chinese)\b/i, 'ZH'],
+    [/\b(RUS|RU|Russian)\b/i, 'RU'],
+  ];
+  for (const [re, code] of langChecks) {
+    if (re.test(text)) langSet.add(code);
+  }
+  const languages = langSet.size > 0 ? Array.from(langSet) : undefined;
+
   const isCached = /⚡|\[\s*(?:RD|AD|PM|TB|ED)\+\s*\]|instant|cached/i.test(text);
   const isTorrent = Boolean(raw.infoHash && !raw.url);
   const url = raw.url || '';
@@ -317,6 +405,11 @@ export function parseStreamBadges(raw: RawStream): StreamBadges {
     source,
     sizeText,
     seeders,
+    languages,
+    isDualAudio: isDualAudio || (languages ? languages.length >= 2 : false),
+    isDubbed,
+    isSubbed,
+    browserAudioRisk,
     isCached,
     isTorrent,
     isHls,

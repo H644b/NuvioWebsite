@@ -582,6 +582,42 @@ export function StreamPickerModal({
                             {s.badges.resolution && <span className="nuvio-badge">{s.badges.resolution}</span>}
                             {s.badges.hdr && <span className="nuvio-badge">{s.badges.hdr}</span>}
                             {s.badges.audio && <span className="nuvio-badge">{s.badges.audio}</span>}
+                            {s.badges.isDualAudio && (
+                              <span
+                                className="nuvio-badge"
+                                style={{ color: '#93C5FD', borderColor: 'rgba(147,197,253,0.45)', background: 'rgba(59,130,246,0.16)' }}
+                              >
+                                Dual Audio
+                              </span>
+                            )}
+                            {s.badges.languages && s.badges.languages.length > 0 && (
+                              <span
+                                className="nuvio-badge"
+                                style={{ color: '#E2E8F0', borderColor: 'rgba(226,232,240,0.32)' }}
+                              >
+                                {s.badges.languages.join(' / ')}
+                              </span>
+                            )}
+                            {s.badges.isDubbed && !s.badges.isDualAudio && (
+                              <span
+                                className="nuvio-badge"
+                                style={{ color: '#C4B5FD', borderColor: 'rgba(196,181,253,0.42)' }}
+                              >
+                                Dub
+                              </span>
+                            )}
+                            {s.badges.isSubbed && !s.badges.isDualAudio && (
+                              <span className="nuvio-badge">Sub</span>
+                            )}
+                            {s.badges.browserAudioRisk && (
+                              <span
+                                className="nuvio-badge"
+                                title="TrueHD / DTS audio may require selecting a secondary AAC/FLAC/AC3 track in the browser"
+                                style={{ color: '#FBBF24', borderColor: 'rgba(251,191,36,0.42)' }}
+                              >
+                                Codec Note
+                              </span>
+                            )}
                             {s.badges.isCached && (
                               <span className="nuvio-badge" style={{ color: '#22D37C', borderColor: 'rgba(34,211,124,0.4)' }}>
                                 <Zap size={11} /> Instant

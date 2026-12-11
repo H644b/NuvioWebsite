@@ -10,6 +10,7 @@ import {
   addonSupportsResource,
   buildStreamProxyUrl,
   buildSubtitleProxyUrl,
+  buildTracksUrl,
   fetchMetaFromAddons,
   fetchStreamsFromAddon,
   fetchSubtitlesFromAddons,
@@ -110,6 +111,25 @@ export function PlayerPage() {
 
   const [hlsAudioTracks, setHlsAudioTracks] = useState<Array<{ id: number; name: string; lang?: string }>>([]);
   const [activeAudioTrackId, setActiveAudioTrackId] = useState<number>(0);
+  const [containerAudioTracks, setContainerAudioTracks] = useState<
+    Array<{
+      trackNumber: number;
+      language: string;
+      languageCode: string;
+      name: string;
+      codecLabel: string;
+      channels?: number;
+      isDefault: boolean;
+      browserSupported: boolean;
+    }>
+  >([]);
+  const [containerType, setContainerType] = useState<'mkv' | 'mp4' | 'unknown'>('unknown');
+  const [tracksLoading, setTracksLoading] = useState(false);
+  const [selectedContainerAudioTrack, setSelectedContainerAudioTrack] = useState<number | null>(null);
+  const [nativeAudioTracks, setNativeAudioTracks] = useState<
+    Array<{ index: number; id: string; label: string; language: string; enabled: boolean }>
+  >([]);
+  const pendingSeekRef = useRef<number | null>(null);
 
   const [seriesEpisodes, setSeriesEpisodes] = useState<MetaVideo[]>([]);
   const [introSegments, setIntroSegments] = useState<IntroDbSegments>({});
@@ -121,21 +141,95 @@ export function PlayerPage() {
 
   const resolvedPlayUrl = useMemo(() => {
     if (!rawStreamUrl) return '';
-    if (usingProxy || /\.m3u8($|\?)/i.test(rawStreamUrl)) {
-      return buildStreamProxyUrl(rawStreamUrl, activeStream?.headers);
+    if (usingProxy || selectedContainerAudioTrack !== null || /\.m3u8($|\?)/i.test(rawStreamUrl)) {
+      return buildStreamProxyUrl(rawStreamUrl, activeStream?.headers, selectedContainerAudioTrack ?? undefined);
     }
     return rawStreamUrl;
-  }, [rawStreamUrl, usingProxy, activeStream?.headers]);
+  }, [rawStreamUrl, usingProxy, activeStream?.headers, selectedContainerAudioTrack]);
+
+  // Reset and probe MKV/MP4 container audio tracks whenever the raw stream URL changes
+  useEffect(() => {
+    setSelectedContainerAudioTrack(null);
+    setContainerAudioTracks([]);
+    setNativeAudioTracks([]);
+    setContainerType('unknown');
+    if (!rawStreamUrl || /\.m3u8($|\?)/i.test(rawStreamUrl)) {
+      setTracksLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setTracksLoading(true);
+    const probeUrl = buildTracksUrl(rawStreamUrl, activeStream?.headers);
+    fetch(probeUrl)
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          data: {
+            container?: 'mkv' | 'mp4' | 'unknown';
+            audioTracks?: Array<{
+              trackNumber: number;
+              language: string;
+              languageCode: string;
+              name: string;
+              codecLabel: string;
+              channels?: number;
+              isDefault: boolean;
+              browserSupported: boolean;
+            }>;
+          } | null,
+        ) => {
+          if (cancelled || !data) return;
+          setContainerType(data.container || 'unknown');
+          if (Array.isArray(data.audioTracks) && data.audioTracks.length > 0) {
+            setContainerAudioTracks(data.audioTracks);
+          }
+        },
+      )
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setTracksLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [rawStreamUrl, activeStream?.headers]);
+
+  const activeContainerAudioNumber = useMemo(() => {
+    if (selectedContainerAudioTrack !== null) return selectedContainerAudioTrack;
+    const def = containerAudioTracks.find((t) => t.isDefault) || containerAudioTracks[0];
+    return def ? def.trackNumber : null;
+  }, [selectedContainerAudioTrack, containerAudioTracks]);
+
+  const activeAudioBadge = useMemo(() => {
+    if (hlsAudioTracks.length > 1) {
+      const curr = hlsAudioTracks.find((t) => t.id === activeAudioTrackId) || hlsAudioTracks[0];
+      return (curr?.lang || curr?.name || '').toUpperCase().slice(0, 3) || null;
+    }
+    if (containerAudioTracks.length > 0) {
+      const curr =
+        containerAudioTracks.find((t) => t.trackNumber === activeContainerAudioNumber) || containerAudioTracks[0];
+      if (!curr) return null;
+      if (curr.languageCode && curr.languageCode !== 'UND' && curr.languageCode !== 'UN') {
+        return curr.languageCode;
+      }
+      return containerAudioTracks.length > 1 ? `T${curr.trackNumber}` : null;
+    }
+    if (nativeAudioTracks.length > 1) {
+      const curr = nativeAudioTracks.find((t) => t.enabled) || nativeAudioTracks[0];
+      return (curr?.language || curr?.label || '').toUpperCase().slice(0, 3) || null;
+    }
+    return null;
+  }, [hlsAudioTracks, activeAudioTrackId, containerAudioTracks, activeContainerAudioNumber, nativeAudioTracks]);
 
   const scheduleHideHud = useCallback(() => {
     setHudVisible(true);
     if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
-    if (!sidePanel) {
+    if (!sidePanel && playing) {
       hideTimerRef.current = window.setTimeout(() => {
         setHudVisible(false);
       }, 3200);
     }
-  }, [sidePanel]);
+  }, [sidePanel, playing]);
 
   useEffect(() => {
     scheduleHideHud();
@@ -197,7 +291,13 @@ export function PlayerPage() {
         : 0;
 
     const applyResumeAndPlay = () => {
-      if (resumeSec > 5 && video.duration && resumeSec < video.duration - 10) {
+      if (pendingSeekRef.current !== null) {
+        const seekTo = pendingSeekRef.current;
+        pendingSeekRef.current = null;
+        if (seekTo > 0 && (!video.duration || seekTo < video.duration - 1)) {
+          video.currentTime = seekTo;
+        }
+      } else if (resumeSec > 5 && video.duration && resumeSec < video.duration - 10) {
         video.currentTime = resumeSec;
       }
       video.playbackRate = speed;
@@ -205,13 +305,35 @@ export function PlayerPage() {
       void video.play().catch(() => undefined);
     };
 
+    const syncNativeAudioTracks = () => {
+      const audioTracksList = (
+        video as HTMLVideoElement & {
+          audioTracks?: ArrayLike<{ id?: string; label?: string; language?: string; enabled: boolean }>;
+        }
+      ).audioTracks;
+      if (audioTracksList && audioTracksList.length > 0) {
+        const items: Array<{ index: number; id: string; label: string; language: string; enabled: boolean }> = [];
+        for (let i = 0; i < audioTracksList.length; i += 1) {
+          const tr = audioTracksList[i];
+          if (!tr) continue;
+          items.push({
+            index: i,
+            id: tr.id || String(i),
+            label: tr.label || tr.language || `Track ${i + 1}`,
+            language: tr.language || '',
+            enabled: Boolean(tr.enabled),
+          });
+        }
+        setNativeAudioTracks(items);
+      }
+    };
+
     if (isHls && Hls.isSupported()) {
       const hls = new Hls({ enableWorker: true, lowLatencyMode: false });
       hlsRef.current = hls;
       hls.loadSource(resolvedPlayUrl);
       hls.attachMedia(video);
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        setBuffering(false);
+      const syncHlsTracks = () => {
         setHlsAudioTracks(
           hls.audioTracks.map((t, i) => ({
             id: i,
@@ -219,8 +341,16 @@ export function PlayerPage() {
             lang: t.lang,
           })),
         );
+        if (typeof hls.audioTrack === 'number' && hls.audioTrack >= 0) {
+          setActiveAudioTrackId(hls.audioTrack);
+        }
+      };
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        setBuffering(false);
+        syncHlsTracks();
         applyResumeAndPlay();
       });
+      hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, syncHlsTracks);
       hls.on(Hls.Events.ERROR, (_evt, data) => {
         if (data.fatal) {
           if (!usingProxy) {
@@ -235,6 +365,7 @@ export function PlayerPage() {
       video.src = resolvedPlayUrl;
       const onLoadedMeta = () => {
         setBuffering(false);
+        syncNativeAudioTracks();
         applyResumeAndPlay();
       };
       const onErr = () => {
@@ -570,6 +701,7 @@ export function PlayerPage() {
         }}
         onPause={() => {
           setPlaying(false);
+          setHudVisible(true);
           broadcastPartyState(true, videoRef.current?.currentTime || 0);
         }}
         onWaiting={() => setBuffering(true)}
@@ -828,7 +960,7 @@ export function PlayerPage() {
                 onClick={() => setSidePanel((p) => (p === 'audio' ? null : 'audio'))}
               >
                 <svg><use href="#icon-audio" /></svg>
-                <span>Audio</span>
+                <span>{activeAudioBadge ? `Audio · ${activeAudioBadge}` : 'Audio'}</span>
               </button>
 
               <button
@@ -1067,29 +1199,167 @@ export function PlayerPage() {
                     />
                   </div>
                   {hlsAudioTracks.length > 0 ? (
-                    hlsAudioTracks.map((t) => (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => {
-                          setActiveAudioTrackId(t.id);
-                          if (hlsRef.current) hlsRef.current.audioTrack = t.id;
-                        }}
-                        style={{
-                          textAlign: 'left',
-                          padding: '10px 12px',
-                          borderRadius: 12,
-                          background: activeAudioTrackId === t.id ? 'var(--accent)' : 'rgba(255,255,255,0.05)',
-                          color: activeAudioTrackId === t.id ? 'var(--on-accent)' : '#fff',
-                          fontSize: 13,
-                          fontWeight: 600,
-                        }}
-                      >
-                        {t.name}
-                      </button>
-                    ))
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+                        HLS Audio Tracks ({hlsAudioTracks.length})
+                      </div>
+                      {hlsAudioTracks.map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => {
+                            setActiveAudioTrackId(t.id);
+                            if (hlsRef.current) hlsRef.current.audioTrack = t.id;
+                          }}
+                          style={{
+                            textAlign: 'left',
+                            padding: '10px 12px',
+                            borderRadius: 12,
+                            background: activeAudioTrackId === t.id ? 'var(--accent)' : 'rgba(255,255,255,0.05)',
+                            color: activeAudioTrackId === t.id ? 'var(--on-accent)' : '#fff',
+                            fontSize: 13,
+                            fontWeight: 600,
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 8,
+                          }}
+                        >
+                          <span>{t.name}</span>
+                          {t.lang && (
+                            <span style={{ fontSize: 11, opacity: 0.85, textTransform: 'uppercase' }}>{t.lang}</span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  ) : containerAudioTracks.length > 0 ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+                        {containerType !== 'unknown' ? `${containerType.toUpperCase()} ` : ''}Audio Tracks ({containerAudioTracks.length})
+                      </div>
+                      {containerAudioTracks.map((t, idx) => {
+                        const isActive = activeContainerAudioNumber === t.trackNumber;
+                        const chLabel =
+                          t.channels === 8
+                            ? '7.1'
+                            : t.channels === 6
+                              ? '5.1'
+                              : t.channels === 2
+                                ? '2.0'
+                                : t.channels
+                                  ? `${t.channels}ch`
+                                  : '';
+                        const titleText =
+                          t.name && t.name.toLowerCase() !== t.language.toLowerCase()
+                            ? `${t.language} · ${t.name}`
+                            : t.language || `Track ${t.trackNumber}`;
+                        const metaParts = [t.languageCode, t.codecLabel, chLabel].filter(Boolean);
+                        return (
+                          <button
+                            key={t.trackNumber}
+                            type="button"
+                            onClick={() => {
+                              const videoEl = videoRef.current as
+                                | (HTMLVideoElement & { audioTracks?: ArrayLike<{ enabled: boolean }> })
+                                | null;
+                              if (
+                                videoEl?.audioTracks &&
+                                videoEl.audioTracks.length === containerAudioTracks.length &&
+                                videoEl.audioTracks.length > 1
+                              ) {
+                                for (let i = 0; i < videoEl.audioTracks.length; i += 1) {
+                                  const tr = videoEl.audioTracks[i];
+                                  if (tr) tr.enabled = i === idx;
+                                }
+                                setSelectedContainerAudioTrack(t.trackNumber);
+                                setNativeAudioTracks((prev) =>
+                                  prev.map((item, i) => ({ ...item, enabled: i === idx })),
+                                );
+                                return;
+                              }
+                              if (isActive && selectedContainerAudioTrack === t.trackNumber) return;
+                              pendingSeekRef.current = videoRef.current?.currentTime ?? 0;
+                              setUsingProxy(true);
+                              setSelectedContainerAudioTrack(t.trackNumber);
+                            }}
+                            style={{
+                              textAlign: 'left',
+                              padding: '10px 12px',
+                              borderRadius: 12,
+                              background: isActive ? 'var(--accent)' : 'rgba(255,255,255,0.06)',
+                              color: isActive ? 'var(--on-accent)' : '#fff',
+                              border: isActive ? '1px solid rgba(255,255,255,0.22)' : '1px solid rgba(255,255,255,0.08)',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 4,
+                            }}
+                          >
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                              <span style={{ fontSize: 13, fontWeight: 700 }}>{titleText}</span>
+                              {t.isDefault && (
+                                <span style={{ fontSize: 10, fontWeight: 700, opacity: 0.8, textTransform: 'uppercase' }}>
+                                  Default
+                                </span>
+                              )}
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11, opacity: 0.82 }}>
+                              <span>{metaParts.join(' · ')}</span>
+                              {!t.browserSupported && (
+                                <span style={{ color: isActive ? 'inherit' : '#FBBF24', fontWeight: 600 }}>
+                                  Browser codec limited
+                                </span>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : nativeAudioTracks.length > 0 ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+                        Audio Tracks ({nativeAudioTracks.length})
+                      </div>
+                      {nativeAudioTracks.map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => {
+                            const videoEl = videoRef.current as
+                              | (HTMLVideoElement & { audioTracks?: ArrayLike<{ enabled: boolean }> })
+                              | null;
+                            if (videoEl?.audioTracks) {
+                              for (let i = 0; i < videoEl.audioTracks.length; i += 1) {
+                                const tr = videoEl.audioTracks[i];
+                                if (tr) tr.enabled = i === t.index;
+                              }
+                            }
+                            setNativeAudioTracks((prev) =>
+                              prev.map((item) => ({ ...item, enabled: item.index === t.index })),
+                            );
+                          }}
+                          style={{
+                            textAlign: 'left',
+                            padding: '10px 12px',
+                            borderRadius: 12,
+                            background: t.enabled ? 'var(--accent)' : 'rgba(255,255,255,0.05)',
+                            color: t.enabled ? 'var(--on-accent)' : '#fff',
+                            fontSize: 13,
+                            fontWeight: 600,
+                          }}
+                        >
+                          {t.label} {t.language ? `(${t.language.toUpperCase()})` : ''}
+                        </button>
+                      ))}
+                    </div>
+                  ) : tracksLoading ? (
+                    <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>Inspecting stream audio tracks…</div>
                   ) : (
-                    <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>Default audio track active.</div>
+                    <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+                      Default audio track active.
+                      {activeStream?.badges?.languages && activeStream.badges.languages.length > 0
+                        ? ` Source metadata: ${activeStream.badges.languages.join(' / ')}.`
+                        : ''}
+                    </div>
                   )}
                 </>
               )}

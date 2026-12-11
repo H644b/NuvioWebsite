@@ -256,6 +256,8 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
   const [enrichmentMap, setEnrichmentMap] = useState<Record<string, EnrichedMetaRecord>>(() =>
     readJson<Record<string, EnrichedMetaRecord>>(ENRICHMENT_CACHE_KEY, {}),
   );
+  const enrichmentMapRef = useRef(enrichmentMap);
+  enrichmentMapRef.current = enrichmentMap;
   const inFlightEnrichRef = useRef<Set<string>>(new Set());
 
   const [appearance, setAppearance] = useState<AppearanceSettings>(() =>
@@ -499,8 +501,24 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
     [hydrateAddonManifests, hydratePluginRepos],
   );
 
-  // Enrich WatchProgress & WatchedItems with Cinemeta/Addon metadata (title, artwork, episode still/title)
+  const addonsHydrating = useMemo(
+    () => addons.some((a) => a.enabled && a.isRefreshing && !a.manifest),
+    [addons],
+  );
+  const hydratedMetaAddonsKey = useMemo(
+    () =>
+      addons
+        .filter((a) => a.enabled && a.manifest)
+        .map((a) => a.manifestUrl)
+        .join('|'),
+    [addons],
+  );
+
+  // Enrich WatchProgress & WatchedItems with metadata once addon manifests finish hydrating
   useEffect(() => {
+    if (addonsHydrating) return;
+
+    const currentMap = enrichmentMapRef.current;
     const candidates: Array<{ type: ContentType; id: string }> = [];
     const seenKeys = new Set<string>();
 
@@ -508,13 +526,19 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
       const k = `${p.contentType}:${p.contentId}`;
       if (!seenKeys.has(k)) {
         seenKeys.add(k);
-        const existing = enrichmentMap[k];
+        const existing = currentMap[k];
         const stale = !existing || Date.now() - existing.updatedAt > ENRICHMENT_TTL_MS;
+        const missingTitleOrArt = !existing?.title || (!existing.background && !existing.poster);
         const missingEpisode =
           typeof p.season === 'number' &&
           typeof p.episode === 'number' &&
-          !existing?.videos?.some((v) => v.season === p.season && v.episode === p.episode);
-        if (stale || (!p.title && !existing?.title) || missingEpisode) {
+          !existing?.videos?.some(
+            (v) =>
+              v.id === p.videoId ||
+              (v.season === p.season && v.episode === p.episode) ||
+              (v.episode === p.episode && (p.season === 1 || v.season == null)),
+          );
+        if (stale || missingTitleOrArt || missingEpisode) {
           candidates.push({ type: p.contentType, id: p.contentId });
         }
       }
@@ -524,8 +548,8 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
       const k = `${w.type}:${w.id}`;
       if (!seenKeys.has(k)) {
         seenKeys.add(k);
-        const existing = enrichmentMap[k];
-        if (!existing || !existing.poster) {
+        const existing = currentMap[k];
+        if (!existing || (!existing.poster && !existing.background)) {
           candidates.push({ type: w.type, id: w.id });
         }
       }
@@ -544,7 +568,11 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
         const k = `${next.type}:${next.id}`;
         inFlightEnrichRef.current.add(k);
         try {
-          const meta = await fetchMetaFromAddons(addons, next.type, next.id);
+          let meta = await fetchMetaFromAddons(addons, next.type, next.id);
+          if (!meta && !cancelled) {
+            await new Promise((r) => setTimeout(r, 1200));
+            meta = await fetchMetaFromAddons(addons, next.type, next.id);
+          }
           if (meta && !cancelled) {
             const record: EnrichedMetaRecord = {
               key: k,
@@ -562,6 +590,7 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
                 episode: v.episode ?? v.number,
                 title: v.title || v.name,
                 thumbnail: v.thumbnail,
+                released: v.released || v.firstAired,
               })),
               updatedAt: Date.now(),
             };
@@ -585,15 +614,19 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [rawWatchProgress, watchedItems, addons, enrichmentMap]);
+  }, [rawWatchProgress, watchedItems, addonsHydrating, hydratedMetaAddonsKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const watchProgress = useMemo<WatchProgressEntry[]>(() => {
     return rawWatchProgress.map((p) => {
       const rec = enrichmentMap[`${p.contentType}:${p.contentId}`];
       const matchedEp =
-        typeof p.season === 'number' && typeof p.episode === 'number'
+        rec?.videos?.find((v) => v.id === p.videoId) ||
+        (typeof p.season === 'number' && typeof p.episode === 'number'
           ? rec?.videos?.find((v) => v.season === p.season && v.episode === p.episode)
-          : undefined;
+          : undefined) ||
+        (typeof p.episode === 'number'
+          ? rec?.videos?.find((v) => v.episode === p.episode && (p.season === 1 || v.season == null))
+          : undefined);
       return {
         ...p,
         title: p.title || rec?.title,

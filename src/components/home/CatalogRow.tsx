@@ -1,7 +1,7 @@
-import { useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronRight } from 'lucide-react';
 import type { MetaPreview } from '../../types/nuvio';
+import { HorizontalShelf } from './HorizontalShelf';
 import { PosterCard } from './PosterCard';
 
 export function CatalogRow({
@@ -15,8 +15,6 @@ export function CatalogRow({
   loading?: boolean;
   seeAllTo?: string;
 }) {
-  const railRef = useRef<HTMLDivElement>(null);
-
   if (!loading && items.length === 0) return null;
 
   return (
@@ -66,16 +64,7 @@ export function CatalogRow({
         )}
       </div>
 
-      <div
-        ref={railRef}
-        className="no-scrollbar"
-        style={{
-          display: 'flex',
-          gap: 16,
-          overflowX: 'auto',
-          padding: '4px 44px 8px',
-        }}
-      >
+      <HorizontalShelf gap={16} padding="4px 44px 8px" label={title}>
         {loading && items.length === 0
           ? Array.from({ length: 8 }).map((_, i) => (
               <div key={i} style={{ width: 180, flexShrink: 0 }}>
@@ -84,7 +73,7 @@ export function CatalogRow({
               </div>
             ))
           : items.slice(0, 24).map((item) => <PosterCard key={`${item.type}:${item.id}`} item={item} />)}
-      </div>
+      </HorizontalShelf>
     </section>
   );
 }

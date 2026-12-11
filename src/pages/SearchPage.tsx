@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Clock, Maximize2, Minimize2, Search as SearchIcon, Trash2, User, X } from 'lucide-react';
+import { Clock, Loader2, Maximize2, Minimize2, Search as SearchIcon, Trash2, User, X } from 'lucide-react';
 import { PosterCard } from '../components/home/PosterCard';
 import { useNuvio } from '../context/NuvioContext';
 import { addonSupportsResource, fetchAddonCatalog } from '../lib/addons';
@@ -55,12 +55,18 @@ export function SearchPage() {
   const [discoverGenre, setDiscoverGenre] = useState<string>('All Genres');
   const [discoverItems, setDiscoverItems] = useState<MetaPreview[]>([]);
   const [discoverLoading, setDiscoverLoading] = useState(false);
+  const [discoverLoadingMore, setDiscoverLoadingMore] = useState(false);
+  const [discoverHasMore, setDiscoverHasMore] = useState(true);
 
   const [results, setResults] = useState<MetaPreview[]>([]);
   const [people, setPeople] = useState<TmdbPerson[]>([]);
   const [loading, setLoading] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const loadMoreRef = useRef<HTMLDivElement>(null);
+  const loadingMoreGuardRef = useRef(false);
+  const discoverIdsRef = useRef<Set<string>>(new Set());
+  const discoverSkipRef = useRef(0);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -135,7 +141,7 @@ export function SearchPage() {
     [catalogsForType, selectedCatalogKey],
   );
 
-  // Load Discover Grid
+  // Initial Discover Page Load
   useEffect(() => {
     if (query.trim().length > 0 || !activeCatalog) {
       if (!activeCatalog) setDiscoverItems([]);
@@ -143,6 +149,11 @@ export function SearchPage() {
     }
 
     let cancelled = false;
+    loadingMoreGuardRef.current = false;
+    discoverIdsRef.current = new Set();
+    discoverSkipRef.current = 0;
+    setDiscoverItems([]);
+    setDiscoverHasMore(true);
     setDiscoverLoading(true);
     fetchAddonCatalog(
       activeCatalog.addon,
@@ -151,7 +162,19 @@ export function SearchPage() {
       discoverGenre !== 'All Genres' ? { genre: discoverGenre } : undefined,
     )
       .then((res) => {
-        if (!cancelled) setDiscoverItems(res);
+        if (!cancelled) {
+          const seen = new Set<string>();
+          const unique = res.filter((item) => {
+            const k = `${item.type}:${item.id}`;
+            if (seen.has(k)) return false;
+            seen.add(k);
+            return true;
+          });
+          discoverIdsRef.current = seen;
+          discoverSkipRef.current = res.length;
+          setDiscoverItems(unique);
+          setDiscoverHasMore(res.length > 0);
+        }
       })
       .finally(() => {
         if (!cancelled) setDiscoverLoading(false);
@@ -161,6 +184,73 @@ export function SearchPage() {
       cancelled = true;
     };
   }, [query, activeCatalog, discoverGenre]);
+
+  const loadMoreDiscover = useCallback(async () => {
+    if (
+      loadingMoreGuardRef.current ||
+      discoverLoading ||
+      discoverLoadingMore ||
+      !discoverHasMore ||
+      !activeCatalog ||
+      query.trim().length >= 2
+    ) {
+      return;
+    }
+
+    loadingMoreGuardRef.current = true;
+    setDiscoverLoadingMore(true);
+    try {
+      const nextSkip = discoverSkipRef.current || discoverItems.length;
+      const more = await fetchAddonCatalog(activeCatalog.addon, activeCatalog.type, activeCatalog.catalogId, {
+        ...(discoverGenre !== 'All Genres' ? { genre: discoverGenre } : {}),
+        skip: nextSkip,
+      });
+
+      const fresh: MetaPreview[] = [];
+      for (const item of more) {
+        const k = `${item.type}:${item.id}`;
+        if (!discoverIdsRef.current.has(k)) {
+          discoverIdsRef.current.add(k);
+          fresh.push(item);
+        }
+      }
+      discoverSkipRef.current = nextSkip + more.length;
+      if (fresh.length > 0) {
+        setDiscoverItems((prev) => [...prev, ...fresh]);
+      }
+      setDiscoverHasMore(more.length > 0 && fresh.length > 0);
+    } catch {
+      setDiscoverHasMore(false);
+    } finally {
+      loadingMoreGuardRef.current = false;
+      setDiscoverLoadingMore(false);
+    }
+  }, [
+    discoverLoading,
+    discoverLoadingMore,
+    discoverHasMore,
+    activeCatalog,
+    query,
+    discoverItems.length,
+    discoverGenre,
+  ]);
+
+  // Infinite scroll IntersectionObserver for Discover
+  useEffect(() => {
+    const sentinel = loadMoreRef.current;
+    if (!sentinel || query.trim().length >= 2 || discoverLoading || !discoverHasMore) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          void loadMoreDiscover();
+        }
+      },
+      { rootMargin: '500px 0px' },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [query, discoverLoading, discoverHasMore, loadMoreDiscover]);
 
   // Search query with cross-addon deduplication
   useEffect(() => {
@@ -225,7 +315,6 @@ export function SearchPage() {
 
   return (
     <div className={`nuvio-page ${appearance.navLayout === 'TopBar' ? 'with-topbar' : ''}`}>
-      {/* Header matching desktop_search_clean.png */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
         <h1 className="nuvio-page-title">Search</h1>
         <button
@@ -246,7 +335,6 @@ export function SearchPage() {
         </button>
       </div>
 
-      {/* Full-width dark search box */}
       <div style={{ position: 'relative', marginBottom: 24 }}>
         <SearchIcon size={18} style={{ position: 'absolute', left: 16, top: 16, color: 'var(--text-muted)' }} />
         <input
@@ -298,7 +386,6 @@ export function SearchPage() {
             </div>
           )}
 
-          {/* Discover Heading + 3 Dropdown Selectors (Type, Catalog, Genre) matching desktop_search_clean.png */}
           <h2 style={{ margin: '0 0 12px', fontSize: 24, fontWeight: 700, color: 'var(--text-primary)' }}>
             Discover
           </h2>
@@ -393,11 +480,32 @@ export function SearchPage() {
               ))}
             </div>
           ) : (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 18 }}>
-              {discoverItems.map((item) => (
-                <PosterCard key={`${item.type}:${item.id}`} item={item} width={180} />
-              ))}
-            </div>
+            <>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 18 }}>
+                {discoverItems.map((item) => (
+                  <PosterCard key={`${item.type}:${item.id}`} item={item} width={180} />
+                ))}
+              </div>
+
+              <div
+                ref={loadMoreRef}
+                style={{
+                  height: 64,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  color: 'var(--text-muted)',
+                  fontSize: 13,
+                  gap: 8,
+                }}
+              >
+                {discoverLoadingMore && (
+                  <>
+                    <Loader2 size={16} className="spin" /> Loading more titles...
+                  </>
+                )}
+              </div>
+            </>
           )}
         </>
       ) : (
