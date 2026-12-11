@@ -35,12 +35,19 @@
 .nuvio-sidebar-brand {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 0;
+  width: 100%;
   height: 44px;
-  padding: 0 7px;
+  padding: 0 12px;
   margin-bottom: 18px;
   border-radius: 12px;
   flex-shrink: 0;
+  overflow: hidden;
+}
+
+.nuvio-sidebar:hover .nuvio-sidebar-brand,
+.nuvio-sidebar.expanded .nuvio-sidebar-brand {
+  gap: 12px;
 }
 
 .nuvio-sidebar-brand img {
@@ -56,13 +63,16 @@
   font-weight: 700;
   letter-spacing: -0.02em;
   opacity: 0;
+  max-width: 0;
+  overflow: hidden;
   white-space: nowrap;
-  transition: opacity 180ms var(--ease-nuvio);
+  transition: opacity 180ms var(--ease-nuvio), max-width 200ms var(--ease-nuvio);
 }
 
 .nuvio-sidebar:hover .nuvio-sidebar-brand-title,
 .nuvio-sidebar.expanded .nuvio-sidebar-brand-title {
   opacity: 1;
+  max-width: 140px;
 }
 
 .nuvio-sidebar-nav {

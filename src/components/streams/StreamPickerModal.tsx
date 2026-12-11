@@ -163,7 +163,7 @@ export function StreamPickerModal({
               {target.subtitle || 'Select a stream source'}
             </div>
           </div>
-          <button type="button" className="nuvio-btn nuvio-btn-ghost" onClick={onClose}>
+          <button type="button" className="nuvio-btn nuvio-btn-ghost" aria-label="Close" onClick={onClose}>
             <X size={18} />
           </button>
         </div>
