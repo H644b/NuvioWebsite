@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
-import { Eye, EyeOff, KeyRound, Mail, QrCode, Server, Sparkles, X } from 'lucide-react';
+import { ArrowLeft, Eye, EyeOff, KeyRound, Mail, QrCode, Server, X } from 'lucide-react';
 import { useNuvio } from '../context/NuvioContext';
 import {
   exchangeDeviceLinkSession,
@@ -17,12 +17,13 @@ import {
   saveCustomServerConfiguration,
 } from '../lib/supabase';
 import { getThemeDefinition } from '../styles/themes';
+import './AuthPage.css';
 
-type AuthTab = 'signin' | 'signup' | 'forgot' | 'device';
+type AuthMode = 'signin' | 'signup' | 'forgot' | 'device';
 
 export function AuthPage() {
   const { appearance, enterGuestMode, handleAuthenticated, showToast } = useNuvio();
-  const [tab, setTab] = useState<AuthTab>('signin');
+  const [mode, setMode] = useState<AuthMode>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
@@ -30,13 +31,11 @@ export function AuthPage() {
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
 
-  // Device Link state
   const [deviceSession, setDeviceSession] = useState<DeviceLoginSession | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [deviceStatus, setDeviceStatus] = useState('');
   const pollTimerRef = useRef<number | null>(null);
 
-  // Custom Server modal
   const [showServerModal, setShowServerModal] = useState(false);
   const currentServer = loadServerConfiguration();
   const [serverUrl, setServerUrl] = useState(currentServer.backendUrl);
@@ -59,7 +58,9 @@ export function AuthPage() {
 
   const beginDeviceLogin = async () => {
     stopDevicePolling();
+    setMode('device');
     setError('');
+    setInfo('');
     setDeviceStatus('Generating link code...');
     setBusy(true);
     try {
@@ -71,7 +72,7 @@ export function AuthPage() {
         color: { dark: '#0D0D0D', light: '#FFFFFF' },
       });
       setQrDataUrl(qr);
-      setDeviceStatus('Waiting for approval on nuvio.tv...');
+      setDeviceStatus('Scan QR code or visit nuvio.tv/link to approve');
 
       const pollLoop = async (attempts = 0) => {
         if (attempts > 120) {
@@ -108,15 +109,11 @@ export function AuthPage() {
     }
   };
 
-  const switchTab = (next: AuthTab) => {
-    setTab(next);
+  const switchMode = (next: AuthMode) => {
+    stopDevicePolling();
+    setMode(next);
     setError('');
     setInfo('');
-    if (next === 'device') {
-      void beginDeviceLogin();
-    } else {
-      stopDevicePolling();
-    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -125,11 +122,11 @@ export function AuthPage() {
     setInfo('');
     setBusy(true);
     try {
-      if (tab === 'signin') {
+      if (mode === 'signin') {
         const user = await signInWithEmail(email, password);
         await handleAuthenticated(user);
         showToast('Signed in to Nuvio', 'success');
-      } else if (tab === 'signup') {
+      } else if (mode === 'signup') {
         const res = await signUpWithEmail(email, password);
         if (res.needsConfirmation) {
           setInfo('Check your inbox to confirm your email address, then sign in.');
@@ -137,7 +134,7 @@ export function AuthPage() {
           await handleAuthenticated(res.user);
           showToast('Account created', 'success');
         }
-      } else if (tab === 'forgot') {
+      } else if (mode === 'forgot') {
         await sendPasswordReset(email);
         setInfo('Password reset link sent to your email.');
       }
@@ -148,109 +145,102 @@ export function AuthPage() {
     }
   };
 
+  const headingTitle =
+    mode === 'signup'
+      ? 'Create account'
+      : mode === 'forgot'
+        ? 'Reset password'
+        : mode === 'device'
+          ? 'Sign in with QR code'
+          : 'Welcome back';
+
+  const headingSubtitle =
+    mode === 'signup'
+      ? 'Sign up to sync your library, addons, and progress.'
+      : mode === 'forgot'
+        ? 'Enter your email to receive a password reset link.'
+        : mode === 'device'
+          ? 'Scan with your phone or enter the code on nuvio.tv/link.'
+          : 'Sign in to access your synced media library.';
+
   return (
-    <div
-      style={{
-        minHeight: '100vh',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: 24,
-        position: 'relative',
-        overflow: 'hidden',
-        background:
-          'radial-gradient(circle at 20% 20%, color-mix(in srgb, var(--accent) 18%, transparent) 0%, transparent 45%), radial-gradient(circle at 80% 80%, rgba(49, 133, 245, 0.14) 0%, transparent 50%), var(--bg)',
-      }}
-    >
-      <div
-        className="nuvio-glass"
+    <div className="nuvio-auth-root">
+      {/* Top-Left Server Connection Menu (AuthScreen.kt ServerConnectionMenu) */}
+      <button
+        type="button"
+        onClick={() => setShowServerModal(true)}
         style={{
-          width: '100%',
-          maxWidth: 460,
-          borderRadius: 26,
-          padding: '34px 32px 28px',
-          boxShadow: '0 32px 96px rgba(0, 0, 0, 0.65)',
+          position: 'absolute',
+          top: 16,
+          left: 20,
+          zIndex: 10,
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 7,
+          padding: '8px 14px',
+          borderRadius: 999,
+          background: 'rgba(255,255,255,0.05)',
+          border: '1px solid rgba(255,255,255,0.08)',
+          color: '#969CA3',
+          fontSize: 12,
+          fontWeight: 600,
         }}
       >
-        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', marginBottom: 24 }}>
-          <img
-            src={themeDef.wordmark}
-            alt="Nuvio"
-            style={{ height: 42, objectFit: 'contain', marginBottom: 10 }}
-          />
-          <div style={{ fontSize: 13, color: 'var(--text-muted)', textAlign: 'center' }}>
-            Sync addons, watch progress, library &amp; watch parties across every screen
-          </div>
+        <Server size={13} />
+        {currentServer.isCustom ? 'Custom Server' : 'Official Server'}
+      </button>
+
+      {/* Left Brand Pane (Desktop >= 900px) */}
+      <section className="nuvio-auth-brand-pane">
+        <img
+          src={themeDef.wordmark}
+          alt="Nuvio"
+          style={{ height: 48, width: 'auto', objectFit: 'contain', objectPosition: 'left center', alignSelf: 'flex-start', marginBottom: 20 }}
+        />
+        <p style={{ margin: 0, maxWidth: 460, fontSize: 16, lineHeight: 1.55, color: '#969CA3' }}>
+          Bring your own sources. Nuvio turns them into a library with artwork, ratings, subtitles, and your place saved on every screen.
+        </p>
+      </section>
+
+      {/* Right Form Pane */}
+      <section className="nuvio-auth-form-pane">
+        <div className="nuvio-auth-mobile-logo">
+          <img src={themeDef.wordmark} alt="Nuvio" style={{ height: 38, objectFit: 'contain' }} />
         </div>
 
-        {/* Mode Tabs */}
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(3, 1fr)',
-            gap: 6,
-            padding: 4,
-            borderRadius: 14,
-            background: 'rgba(255,255,255,0.05)',
-            marginBottom: 20,
-          }}
-        >
-          {(
-            [
-              { id: 'signin', label: 'Sign In' },
-              { id: 'signup', label: 'Sign Up' },
-              { id: 'device', label: 'QR / Code' },
-            ] as const
-          ).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => switchTab(item.id)}
-              style={{
-                height: 34,
-                borderRadius: 10,
-                fontSize: 13,
-                fontWeight: 600,
-                background: tab === item.id ? 'var(--accent)' : 'transparent',
-                color: tab === item.id ? 'var(--on-accent)' : 'var(--text-secondary)',
-                transition: 'all 160ms var(--ease-nuvio)',
-              }}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
+        <h1 style={{ margin: 0, fontSize: 28, lineHeight: '32px', fontWeight: 600, color: '#F5F7F8' }}>
+          {headingTitle}
+        </h1>
+        <p style={{ margin: '8px 0 28px', fontSize: 15, lineHeight: '21px', color: '#969CA3' }}>
+          {headingSubtitle}
+        </p>
 
-        {tab === 'device' ? (
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 14, textAlign: 'center' }}>
+        {mode === 'device' ? (
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16, textAlign: 'center' }}>
             {qrDataUrl ? (
               <div style={{ padding: 12, borderRadius: 18, background: '#fff' }}>
-                <img src={qrDataUrl} alt="Device Link QR Code" style={{ width: 180, height: 180, display: 'block' }} />
+                <img src={qrDataUrl} alt="Device Link QR Code" style={{ width: 188, height: 188, display: 'block' }} />
               </div>
             ) : (
-              <div className="nuvio-skeleton" style={{ width: 204, height: 204, borderRadius: 18 }} />
+              <div className="nuvio-skeleton" style={{ width: 212, height: 212, borderRadius: 18 }} />
             )}
 
             {deviceSession && (
               <div>
-                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 4 }}>
+                <div style={{ fontSize: 12, color: '#969CA3', marginBottom: 4 }}>
                   Or visit nuvio.tv/link and enter code
                 </div>
-                <div
-                  style={{
-                    fontSize: 28,
-                    fontWeight: 700,
-                    letterSpacing: '0.14em',
-                    color: 'var(--accent)',
-                  }}
-                >
+                <div style={{ fontSize: 30, fontWeight: 700, letterSpacing: '0.14em', color: '#F5F7F8' }}>
                   {deviceSession.formattedCode}
                 </div>
               </div>
             )}
 
-            {deviceStatus && (
-              <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{deviceStatus}</div>
+            {deviceStatus && <div style={{ fontSize: 13, color: '#969CA3' }}>{deviceStatus}</div>}
+            {error && (
+              <div role="alert" style={{ color: '#FCA5B8', fontSize: 13 }}>
+                {error}
+              </div>
             )}
 
             <div style={{ display: 'flex', gap: 10, width: '100%' }}>
@@ -259,80 +249,79 @@ export function AuthPage() {
                   href={deviceSession.verificationUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="nuvio-btn nuvio-btn-primary"
+                  className="nuvio-auth-primary-btn"
                   style={{ flex: 1 }}
                 >
-                  <QrCode size={16} />
                   Open Link Page
                 </a>
               )}
               <button
                 type="button"
-                className="nuvio-btn nuvio-btn-glass"
+                className="nuvio-auth-secondary-btn"
+                style={{ width: 'auto', padding: '0 18px' }}
                 onClick={() => void beginDeviceLogin()}
                 disabled={busy}
               >
                 New Code
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => switchMode('signin')}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                marginTop: 6,
+                fontSize: 14,
+                fontWeight: 600,
+                color: '#969CA3',
+              }}
+            >
+              <ArrowLeft size={15} /> Back to email sign in
+            </button>
           </div>
         ) : (
           <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div>
-              <label style={{ display: 'block', fontSize: 12, color: 'var(--text-secondary)', marginBottom: 6 }}>
-                Email
-              </label>
-              <div style={{ position: 'relative' }}>
-                <Mail
-                  size={16}
-                  style={{ position: 'absolute', left: 13, top: 14, color: 'var(--text-muted)' }}
-                />
-                <input
-                  className="nuvio-input"
-                  style={{ paddingLeft: 38 }}
-                  type="email"
-                  required
-                  placeholder="you@example.com"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                />
-              </div>
+            <div className="nuvio-auth-field">
+              <Mail size={19} className="nuvio-auth-field-icon" />
+              <input
+                className="nuvio-auth-input"
+                type="email"
+                required
+                placeholder="Email address"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+              />
             </div>
 
-            {tab !== 'forgot' && (
-              <div>
-                <label style={{ display: 'block', fontSize: 12, color: 'var(--text-secondary)', marginBottom: 6 }}>
-                  Password
-                </label>
-                <div style={{ position: 'relative' }}>
-                  <KeyRound
-                    size={16}
-                    style={{ position: 'absolute', left: 13, top: 14, color: 'var(--text-muted)' }}
-                  />
-                  <input
-                    className="nuvio-input"
-                    style={{ paddingLeft: 38, paddingRight: 40 }}
-                    type={showPass ? 'text' : 'password'}
-                    required
-                    minLength={6}
-                    placeholder="••••••••"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPass((v) => !v)}
-                    aria-label="Toggle password visibility"
-                    style={{
-                      position: 'absolute',
-                      right: 12,
-                      top: 13,
-                      color: 'var(--text-muted)',
-                    }}
-                  >
-                    {showPass ? <EyeOff size={17} /> : <Eye size={17} />}
-                  </button>
-                </div>
+            {mode !== 'forgot' && (
+              <div className="nuvio-auth-field">
+                <KeyRound size={19} className="nuvio-auth-field-icon" />
+                <input
+                  className="nuvio-auth-input"
+                  type={showPass ? 'text' : 'password'}
+                  required
+                  minLength={6}
+                  placeholder="Password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPass((v) => !v)}
+                  aria-label="Toggle password visibility"
+                  style={{
+                    position: 'absolute',
+                    right: 16,
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    color: '#969CA3',
+                  }}
+                >
+                  {showPass ? <EyeOff size={20} /> : <Eye size={20} />}
+                </button>
               </div>
             )}
 
@@ -340,7 +329,7 @@ export function AuthPage() {
               <div
                 role="alert"
                 style={{
-                  padding: '10px 12px',
+                  padding: '10px 14px',
                   borderRadius: 12,
                   background: 'rgba(227, 106, 138, 0.14)',
                   border: '1px solid rgba(227, 106, 138, 0.35)',
@@ -355,7 +344,7 @@ export function AuthPage() {
             {info && (
               <div
                 style={{
-                  padding: '10px 12px',
+                  padding: '10px 14px',
                   borderRadius: 12,
                   background: 'rgba(34, 211, 124, 0.14)',
                   border: '1px solid rgba(34, 211, 124, 0.35)',
@@ -367,59 +356,72 @@ export function AuthPage() {
               </div>
             )}
 
-            <button type="submit" className="nuvio-btn nuvio-btn-primary" disabled={busy} style={{ height: 44 }}>
+            <button type="submit" className="nuvio-auth-primary-btn" disabled={busy} style={{ marginTop: 10 }}>
               {busy
                 ? 'Please wait...'
-                : tab === 'signin'
+                : mode === 'signin'
                   ? 'Sign In'
-                  : tab === 'signup'
-                    ? 'Create Account'
-                    : 'Send Reset Email'}
+                  : mode === 'signup'
+                    ? 'Sign Up'
+                    : 'Send Reset Link'}
             </button>
 
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--text-muted)' }}>
-              {tab === 'signin' ? (
-                <button type="button" onClick={() => switchTab('forgot')} style={{ color: 'var(--text-secondary)' }}>
-                  Forgot password?
-                </button>
-              ) : (
-                <button type="button" onClick={() => switchTab('signin')} style={{ color: 'var(--text-secondary)' }}>
-                  Back to Sign In
-                </button>
-              )}
+            <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 6, marginTop: 6, fontSize: 14 }}>
+              <span style={{ color: '#969CA3' }}>
+                {mode === 'signup'
+                  ? 'Already have an account?'
+                  : mode === 'forgot'
+                    ? 'Remembered your password?'
+                    : "Don't have an account?"}
+              </span>
               <button
                 type="button"
-                onClick={() => setShowServerModal(true)}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--text-secondary)' }}
+                onClick={() => switchMode(mode === 'signin' ? 'signup' : 'signin')}
+                style={{ color: '#F5F7F8', fontWeight: 600 }}
               >
-                <Server size={13} />
-                {currentServer.isCustom ? 'Custom Server' : 'Official Server'}
+                {mode === 'signin' ? 'Sign up' : 'Sign in'}
               </button>
             </div>
+
+            {mode === 'signin' && (
+              <div style={{ textAlign: 'center' }}>
+                <button
+                  type="button"
+                  onClick={() => switchMode('forgot')}
+                  style={{ fontSize: 13, color: '#6E7178' }}
+                >
+                  Forgot password?
+                </button>
+              </div>
+            )}
+
+            {/* Hairline Divider */}
+            <div style={{ display: 'flex', alignItems: 'center', margin: '14px 0 10px' }}>
+              <div style={{ flex: 1, height: 1, background: 'rgba(255,255,255,0.10)' }} />
+              <span style={{ padding: '0 16px', fontSize: 13, color: '#6E7178' }}>or</span>
+              <div style={{ flex: 1, height: 1, background: 'rgba(255,255,255,0.10)' }} />
+            </div>
+
+            <button
+              type="button"
+              className="nuvio-auth-secondary-btn"
+              onClick={() => void beginDeviceLogin()}
+              disabled={busy}
+            >
+              <QrCode size={18} />
+              Sign in with QR code
+            </button>
+
+            <button
+              type="button"
+              className="nuvio-auth-secondary-btn"
+              onClick={enterGuestMode}
+            >
+              Continue without account
+            </button>
           </form>
         )}
-
-        <div
-          style={{
-            marginTop: 22,
-            paddingTop: 18,
-            borderTop: '1px solid var(--border)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 10,
-          }}
-        >
-          <button
-            type="button"
-            className="nuvio-btn nuvio-btn-glass"
-            onClick={enterGuestMode}
-            style={{ width: '100%', height: 42 }}
-          >
-            <Sparkles size={15} />
-            Continue as Guest
-          </button>
-        </div>
-      </div>
+      </section>
 
       {showServerModal && (
         <div className="nuvio-modal-backdrop" onClick={() => setShowServerModal(false)}>
@@ -430,11 +432,11 @@ export function AuthPage() {
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 padding: '18px 22px',
-                borderBottom: '1px solid var(--border)',
+                borderBottom: '0.5px solid var(--border)',
               }}
             >
               <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>Nuvio Server Configuration</h3>
-              <button type="button" onClick={() => setShowServerModal(false)}>
+              <button type="button" aria-label="Close" onClick={() => setShowServerModal(false)}>
                 <X size={18} />
               </button>
             </div>

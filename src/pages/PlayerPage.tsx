@@ -1,40 +1,18 @@
 import Hls from 'hls.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import {
-  ArrowLeft,
-  Captions,
-  Check,
-  Copy,
-  Layers,
-  Loader2,
-  Maximize,
-  Minimize,
-  Pause,
-  PictureInPicture2,
-  Play,
-  RotateCcw,
-  RotateCw,
-  Send,
-  SkipForward,
-  SlidersHorizontal,
-  Tv,
-  Upload,
-  Users,
-  Volume2,
-  VolumeX,
-  X,
-} from 'lucide-react';
+import { Check, Copy, Loader2, Send, SkipForward, Upload } from 'lucide-react';
+import { NuvioPlayerSvgSprite } from '../components/icons/NuvioIcons';
 import { SubtitleOverlay } from '../components/player/SubtitleOverlay';
 import type { StreamPickerTarget } from '../components/streams/StreamPickerModal';
 import { useNuvio } from '../context/NuvioContext';
 import {
+  addonSupportsResource,
   buildStreamProxyUrl,
   buildSubtitleProxyUrl,
   fetchMetaFromAddons,
   fetchStreamsFromAddon,
   fetchSubtitlesFromAddons,
-  addonSupportsResource,
 } from '../lib/addons';
 import {
   computePartyCorrection,
@@ -59,16 +37,16 @@ interface PlayerNavState {
   allStreams?: NormalizedStream[];
 }
 
-type SidePanel = 'sources' | 'subtitles' | 'audio' | 'episodes' | 'party' | null;
+type SidePanel = 'sources' | 'subtitles' | 'audio' | 'episodes' | 'info' | 'party' | null;
 
 function formatTime(sec: number): string {
-  if (!Number.isFinite(sec) || sec < 0) return '0:00';
+  if (!Number.isFinite(sec) || sec < 0) return '00:00';
   const total = Math.floor(sec);
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
   const s = total % 60;
   if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  return `${m}:${String(s).padStart(2, '0')}`;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
 export function PlayerPage() {
@@ -112,32 +90,29 @@ export function PlayerPage() {
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [bufferedEnd, setBufferedEnd] = useState(0);
-  const [volume, setVolume] = useState(playerSettings.defaultVolume);
+  const [showRemaining, setShowRemaining] = useState(false);
+
+  // 0..200 slider matching NuvioDesktop controls.html (100 = 100%, 200 = +200% boost)
+  const [volumeLevel, setVolumeLevel] = useState(Math.round(playerSettings.defaultVolume * 100));
   const [muted, setMuted] = useState(false);
-  const [boostPct, setBoostPct] = useState(100);
   const [speed, setSpeed] = useState(playerSettings.defaultSpeed);
   const [fitMode, setFitMode] = useState<'contain' | 'cover' | 'fill'>('contain');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [hudVisible, setHudVisible] = useState(true);
   const [sidePanel, setSidePanel] = useState<SidePanel>(null);
 
-  // Subtitles
   const [subtitles, setSubtitles] = useState<SubtitleTrack[]>([]);
   const [activeSubId, setActiveSubId] = useState<string>('off');
   const [subCues, setSubCues] = useState<SubtitleCue[]>([]);
   const [subOffsetSec, setSubOffsetSec] = useState(0);
   const [loadingSubs, setLoadingSubs] = useState(false);
 
-  // Embedded HLS audio tracks
   const [hlsAudioTracks, setHlsAudioTracks] = useState<Array<{ id: number; name: string; lang?: string }>>([]);
   const [activeAudioTrackId, setActiveAudioTrackId] = useState<number>(0);
 
-  // Episodes & IntroDB
   const [seriesEpisodes, setSeriesEpisodes] = useState<MetaVideo[]>([]);
   const [introSegments, setIntroSegments] = useState<IntroDbSegments>({});
-  const [hoverTime, setHoverTime] = useState<{ xPct: number; sec: number } | null>(null);
 
-  // Watch Party inside player
   const [partyJoinCode, setPartyJoinCode] = useState('');
   const [partyChat, setPartyChat] = useState<PartyChatMessage[]>([]);
   const [chatDraft, setChatDraft] = useState('');
@@ -168,14 +143,38 @@ export function PlayerPage() {
     };
   }, [scheduleHideHud]);
 
-  // Redirect if opened directly without target
   useEffect(() => {
     if (!target || !rawStreamUrl) {
       navigate('/', { replace: true });
     }
   }, [target, rawStreamUrl, navigate]);
 
-  // Attach media source (HLS.js or native <video>)
+  const applyVolumeLevel = useCallback((nextLevel: number) => {
+    const clamped = Math.max(0, Math.min(200, nextLevel));
+    setVolumeLevel(clamped);
+    setMuted(clamped === 0);
+    const video = videoRef.current;
+    if (!video) return;
+    video.muted = clamped === 0;
+    video.volume = Math.min(1, clamped / 100);
+    if (clamped > 100 && !gainNodeRef.current) {
+      try {
+        const ctx = new AudioContext();
+        const src = ctx.createMediaElementSource(video);
+        const gain = ctx.createGain();
+        src.connect(gain);
+        gain.connect(ctx.destination);
+        audioCtxRef.current = ctx;
+        gainNodeRef.current = gain;
+      } catch {
+        // Ignore cross-origin WebAudio limitation
+      }
+    }
+    if (gainNodeRef.current) {
+      gainNodeRef.current.gain.value = Math.max(1, clamped / 100);
+    }
+  }, []);
+
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !resolvedPlayUrl) return;
@@ -201,15 +200,12 @@ export function PlayerPage() {
         video.currentTime = resumeSec;
       }
       video.playbackRate = speed;
-      video.volume = volume;
+      video.volume = Math.min(1, volumeLevel / 100);
       void video.play().catch(() => undefined);
     };
 
     if (isHls && Hls.isSupported()) {
-      const hls = new Hls({
-        enableWorker: true,
-        lowLatencyMode: false,
-      });
+      const hls = new Hls({ enableWorker: true, lowLatencyMode: false });
       hlsRef.current = hls;
       hls.loadSource(resolvedPlayUrl);
       hls.attachMedia(video);
@@ -230,7 +226,7 @@ export function PlayerPage() {
             setUsingProxy(true);
           } else {
             setBuffering(false);
-            setErrorMsg(`Playback error (${data.details}). Try another source from Sources.`);
+            setErrorMsg(`Playback error (${data.details}). Select another source from Sources.`);
           }
         }
       });
@@ -264,7 +260,6 @@ export function PlayerPage() {
     };
   }, [resolvedPlayUrl]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Load subtitles, series episodes, and IntroDB segments
   useEffect(() => {
     if (!target) return;
     let cancelled = false;
@@ -286,9 +281,7 @@ export function PlayerPage() {
 
     if (target.contentType === 'series') {
       void fetchMetaFromAddons(addons, 'series', target.contentId).then((meta) => {
-        if (!cancelled && meta?.videos) {
-          setSeriesEpisodes(meta.videos);
-        }
+        if (!cancelled && meta?.videos) setSeriesEpisodes(meta.videos);
       });
     }
 
@@ -297,7 +290,6 @@ export function PlayerPage() {
     };
   }, [target, addons, activeStream]);
 
-  // Save watch progress periodically & mark watched at >= 90%
   const persistCurrentProgress = useCallback(() => {
     const video = videoRef.current;
     if (!video || !target || !Number.isFinite(video.duration) || video.duration <= 0) return;
@@ -341,29 +333,6 @@ export function PlayerPage() {
       persistCurrentProgress();
     };
   }, [persistCurrentProgress]);
-
-  // Web Audio API volume boost
-  const applyBoost = (nextPct: number) => {
-    setBoostPct(nextPct);
-    const video = videoRef.current;
-    if (!video) return;
-    if (nextPct > 100 && !gainNodeRef.current) {
-      try {
-        const ctx = new AudioContext();
-        const src = ctx.createMediaElementSource(video);
-        const gain = ctx.createGain();
-        src.connect(gain);
-        gain.connect(ctx.destination);
-        audioCtxRef.current = ctx;
-        gainNodeRef.current = gain;
-      } catch {
-        // Cross-origin media element source cannot be tapped without CORS
-      }
-    }
-    if (gainNodeRef.current) {
-      gainNodeRef.current.gain.value = nextPct / 100;
-    }
-  };
 
   const togglePlay = useCallback(() => {
     const video = videoRef.current;
@@ -409,7 +378,6 @@ export function PlayerPage() {
     return () => document.removeEventListener('fullscreenchange', onFs);
   }, []);
 
-  // Keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
@@ -426,11 +394,9 @@ export function PlayerPage() {
         e.preventDefault();
         seekTo((videoRef.current?.currentTime || 0) + 10);
       } else if (e.key.toLowerCase() === 'm') {
-        setMuted((v) => {
-          const next = !v;
-          if (videoRef.current) videoRef.current.muted = next;
-          return next;
-        });
+        const nextMuted = !muted;
+        setMuted(nextMuted);
+        if (videoRef.current) videoRef.current.muted = nextMuted;
       } else if (e.key.toLowerCase() === 'f') {
         toggleFullscreen();
       } else if (e.key.toLowerCase() === 'c') {
@@ -441,9 +407,8 @@ export function PlayerPage() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [scheduleHideHud, seekTo, sidePanel, toggleFullscreen, togglePlay]);
+  }, [muted, scheduleHideHud, seekTo, sidePanel, toggleFullscreen, togglePlay]);
 
-  // Select & load subtitle track
   const handleSelectSubtitle = async (track: SubtitleTrack | 'off') => {
     if (track === 'off') {
       setActiveSubId('off');
@@ -478,7 +443,6 @@ export function PlayerPage() {
     reader.readAsText(file);
   };
 
-  // Watch Party Sync Heartbeat
   useEffect(() => {
     if (!activeParty) return;
     const timer = window.setInterval(async () => {
@@ -523,7 +487,6 @@ export function PlayerPage() {
     }).catch(() => undefined);
   };
 
-  // Determine next episode
   const nextEpisode = useMemo(() => {
     if (!target || target.contentType !== 'series' || seriesEpisodes.length === 0) return null;
     const idx = seriesEpisodes.findIndex((v) => v.id === target.videoId);
@@ -559,7 +522,6 @@ export function PlayerPage() {
     showToast('No direct stream auto-found for next episode', 'info');
   };
 
-  // Skip intro/recap/outro button visibility
   const activeSkipSegment = useMemo(() => {
     const pairs: Array<{ label: string; end: number }> = [];
     if (introSegments.intro && currentTime >= introSegments.intro.start_sec && currentTime < introSegments.intro.end_sec - 1) {
@@ -582,13 +544,15 @@ export function PlayerPage() {
   return (
     <div
       ref={containerRef}
-      className={`nuvio-player ${!hudVisible && playing ? 'hide-cursor' : ''}`}
+      className={`player ${!hudVisible && playing ? 'chrome-hidden' : ''}`}
       onMouseMove={scheduleHideHud}
       onClick={() => {
         if (sidePanel) setSidePanel(null);
         else scheduleHideHud();
       }}
     >
+      <NuvioPlayerSvgSprite />
+
       <video
         ref={videoRef}
         style={{ objectFit: fitMode }}
@@ -632,7 +596,6 @@ export function PlayerPage() {
         bottomPercent={playerSettings.subtitleBottomPercent}
       />
 
-      {/* Buffering or Error Center Indicator */}
       {(buffering || errorMsg) && (
         <div
           style={{
@@ -668,185 +631,170 @@ export function PlayerPage() {
         </div>
       )}
 
-      {/* Skip Intro / Recap / Outro Floating Pill */}
       {activeSkipSegment && (
         <button
           type="button"
-          className="nuvio-btn nuvio-btn-primary"
+          className="skip-prompt"
           onClick={(e) => {
             e.stopPropagation();
             seekTo(activeSkipSegment.end);
           }}
-          style={{
-            position: 'absolute',
-            right: 28,
-            bottom: 120,
-            zIndex: 30,
-            boxShadow: '0 10px 30px rgba(0,0,0,0.55)',
-          }}
         >
-          <SkipForward size={16} /> {activeSkipSegment.label}
+          <SkipForward size={16} />
+          {activeSkipSegment.label}
         </button>
       )}
 
-      <div className="nuvio-player-scrim-top" style={{ opacity: hudVisible ? 1 : 0 }} />
-      <div className="nuvio-player-scrim-bottom" style={{ opacity: hudVisible ? 1 : 0 }} />
+      <div className="top-gradient" />
+      <div className="bottom-gradient" />
 
-      {/* Player HUD */}
-      <div className={`nuvio-player-hud ${!hudVisible && playing ? 'hidden' : ''}`}>
-        {/* Header */}
-        <div className="nuvio-player-header" onClick={(e) => e.stopPropagation()}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 14, minWidth: 0 }}>
-            <button
-              type="button"
-              className="nuvio-player-icon-btn"
-              onClick={() => {
-                persistCurrentProgress();
-                navigate(-1);
-              }}
-              aria-label="Back"
-            >
-              <ArrowLeft size={20} />
-            </button>
-            <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 18, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {target.title}
-              </div>
-              <div style={{ fontSize: 13, color: 'rgba(255,255,255,0.72)' }}>
-                {target.subtitle || activeStream?.addonName || ''}
-              </div>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            {activeParty && (
-              <span className="nuvio-badge nuvio-badge-accent">Party: {activeParty.code}</span>
-            )}
-            <button
-              type="button"
-              className="nuvio-player-icon-btn"
-              title="Watch Party"
-              onClick={() => setSidePanel((p) => (p === 'party' ? null : 'party'))}
-            >
-              <Users size={18} />
-            </button>
-          </div>
-        </div>
-
-        {/* Center Transport */}
-        <div className="nuvio-player-center" onClick={(e) => e.stopPropagation()}>
+      {/* Player Content Chrome matching controls.html */}
+      <div className="content">
+        <header className="header" onClick={(e) => e.stopPropagation()}>
+          {activeParty && <span className="nuvio-badge nuvio-badge-accent">Party: {activeParty.code}</span>}
           <button
             type="button"
-            className="nuvio-player-center-btn"
+            className="header-btn"
+            aria-label="Watch Party"
+            title="Watch Party"
+            onClick={() => setSidePanel((p) => (p === 'party' ? null : 'party'))}
+          >
+            <svg><use href="#icon-chat" /></svg>
+          </button>
+          {document.pictureInPictureEnabled && (
+            <button
+              type="button"
+              className="header-btn"
+              aria-label="Picture in Picture"
+              title="Picture in Picture"
+              onClick={() => {
+                if (document.pictureInPictureElement) void document.exitPictureInPicture();
+                else if (videoRef.current) void videoRef.current.requestPictureInPicture().catch(() => undefined);
+              }}
+            >
+              <svg><use href="#icon-pip" /></svg>
+            </button>
+          )}
+          <button
+            type="button"
+            className="header-btn"
+            aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+            title="Fullscreen"
+            onClick={toggleFullscreen}
+          >
+            <svg><use href={isFullscreen ? '#icon-fullscreen-exit' : '#icon-fullscreen'} /></svg>
+          </button>
+          <button
+            type="button"
+            className="header-btn"
+            aria-label="Close Player"
+            title="Close"
+            onClick={() => {
+              persistCurrentProgress();
+              navigate(-1);
+            }}
+          >
+            <svg><use href="#icon-close" /></svg>
+          </button>
+        </header>
+
+        <div className="center-controls" onClick={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            className="center-btn side"
             aria-label="Rewind 10 seconds"
             onClick={() => seekTo(currentTime - 10)}
           >
-            <RotateCcw size={26} />
+            <svg><use href="#icon-replay10" /></svg>
           </button>
           <button
             type="button"
-            className="nuvio-player-center-btn play"
+            className="center-btn play"
             aria-label={playing ? 'Pause' : 'Play'}
             onClick={togglePlay}
           >
-            {playing ? <Pause size={32} fill="#fff" /> : <Play size={32} fill="#fff" />}
+            <svg><use href={playing ? '#icon-pause' : '#icon-play'} /></svg>
           </button>
           <button
             type="button"
-            className="nuvio-player-center-btn"
+            className="center-btn side"
             aria-label="Forward 10 seconds"
             onClick={() => seekTo(currentTime + 10)}
           >
-            <RotateCw size={26} />
+            <svg><use href="#icon-forward10" /></svg>
           </button>
         </div>
 
-        {/* Bottom Timeline & Controls */}
-        <div onClick={(e) => e.stopPropagation()}>
-          <div
-            className="nuvio-timeline-wrap"
-            onMouseMove={(e) => {
-              const rect = e.currentTarget.getBoundingClientRect();
-              const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-              setHoverTime({ xPct: pct * 100, sec: pct * duration });
-            }}
-            onMouseLeave={() => setHoverTime(null)}
-            onClick={(e) => {
-              const rect = e.currentTarget.getBoundingClientRect();
-              const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-              const nextSec = pct * duration;
-              seekTo(nextSec);
-              broadcastPartyState(!playing, nextSec);
-            }}
-          >
-            {hoverTime && duration > 0 && (
-              <div
-                style={{
-                  position: 'absolute',
-                  left: `${hoverTime.xPct}%`,
-                  bottom: 28,
-                  transform: 'translateX(-50%)',
-                  padding: '4px 8px',
-                  borderRadius: 6,
-                  background: 'rgba(12,12,16,0.9)',
-                  fontSize: 11,
-                  fontWeight: 600,
-                }}
-              >
-                {formatTime(hoverTime.sec)}
+        <section className="progress" onClick={(e) => e.stopPropagation()}>
+          <div className="metadata">
+            <div className="title">{target.title}</div>
+            {target.subtitle && <div className="episode">{target.subtitle}</div>}
+            {activeStream && (
+              <div className="meta-row">
+                <span className="stream-title">{activeStream.name}</span>
+                <span className="provider">{activeStream.addonName}</span>
               </div>
             )}
-            <div className="nuvio-timeline-track">
-              <div className="nuvio-timeline-buffered" style={{ width: `${bufferedPct}%` }} />
-              <div className="nuvio-timeline-fill" style={{ width: `${progressPct}%` }} />
-              <div className="nuvio-timeline-thumb" style={{ left: `${progressPct}%` }} />
-            </div>
           </div>
 
-          <div className="nuvio-player-bottom-row">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-              <button type="button" className="nuvio-player-icon-btn" onClick={togglePlay} aria-label="Play/Pause">
-                {playing ? <Pause size={18} /> : <Play size={18} />}
-              </button>
-              <button
-                type="button"
-                className="nuvio-player-icon-btn"
-                aria-label={muted || volume === 0 ? 'Unmute' : 'Mute'}
-                onClick={() => {
-                  const next = !muted;
-                  setMuted(next);
-                  if (videoRef.current) videoRef.current.muted = next;
-                }}
-              >
-                {muted || volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}
-              </button>
-              <input
-                type="range"
-                aria-label="Volume"
-                min={0}
-                max={1}
-                step={0.05}
-                value={muted ? 0 : volume}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  setVolume(val);
-                  setMuted(val === 0);
-                  if (videoRef.current) {
-                    videoRef.current.volume = val;
-                    videoRef.current.muted = val === 0;
-                  }
-                }}
-                style={{ width: 84, accentColor: 'var(--accent)' }}
-              />
-              <span style={{ fontSize: 12.5, fontVariantNumeric: 'tabular-nums', color: 'rgba(255,255,255,0.85)' }}>
-                {formatTime(currentTime)} / {formatTime(duration)}
-              </span>
-            </div>
+          <input
+            type="range"
+            aria-label="Seek timeline"
+            className="scrub"
+            min={0}
+            max={duration > 0 ? duration : 100}
+            step={0.1}
+            value={currentTime}
+            style={
+              {
+                '--progress': `${progressPct}%`,
+                '--bufferProgress': `${bufferedPct}%`,
+              } as React.CSSProperties
+            }
+            onChange={(e) => {
+              const sec = Number(e.target.value);
+              seekTo(sec);
+              broadcastPartyState(!playing, sec);
+            }}
+          />
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <div className="action-row">
+            <div className="action-pill">
               <button
                 type="button"
-                className="nuvio-pill"
+                className="action playback-action"
+                aria-label={playing ? 'Pause' : 'Play'}
+                onClick={togglePlay}
+              >
+                <svg><use href={playing ? '#icon-pause' : '#icon-play'} /></svg>
+                <span>{playing ? 'Pause' : 'Play'}</span>
+              </button>
+
+              {nextEpisode && (
+                <button
+                  type="button"
+                  className="action"
+                  onClick={() => void switchToEpisode(nextEpisode)}
+                >
+                  <svg><use href="#icon-skip-next" /></svg>
+                  <span>Next</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="action"
+                onClick={() =>
+                  setFitMode((m) => (m === 'contain' ? 'cover' : m === 'cover' ? 'fill' : 'contain'))
+                }
+              >
+                <svg><use href="#icon-aspect" /></svg>
+                <span>{fitMode === 'contain' ? 'Fit' : fitMode === 'cover' ? 'Zoom' : 'Stretch'}</span>
+              </button>
+
+              <button
+                type="button"
+                className="action"
                 onClick={() => {
                   const speeds = [0.5, 0.75, 1, 1.25, 1.5, 2];
                   const next = speeds[(speeds.indexOf(speed) + 1) % speeds.length];
@@ -854,433 +802,462 @@ export function PlayerPage() {
                   if (videoRef.current) videoRef.current.playbackRate = next;
                 }}
               >
-                {speed}x
+                <svg><use href="#icon-speed" /></svg>
+                <span>{speed}x</span>
               </button>
 
               <button
                 type="button"
-                className="nuvio-pill"
-                onClick={() =>
-                  setFitMode((m) => (m === 'contain' ? 'cover' : m === 'cover' ? 'fill' : 'contain'))
-                }
-              >
-                {fitMode === 'contain' ? 'Fit' : fitMode === 'cover' ? 'Zoom' : 'Stretch'}
-              </button>
-
-              {nextEpisode && (
-                <button
-                  type="button"
-                  className="nuvio-pill"
-                  onClick={() => void switchToEpisode(nextEpisode)}
-                >
-                  <SkipForward size={14} /> Next Ep
-                </button>
-              )}
-
-              <button
-                type="button"
-                className={`nuvio-pill ${sidePanel === 'sources' ? 'active' : ''}`}
-                onClick={() => setSidePanel((p) => (p === 'sources' ? null : 'sources'))}
-              >
-                <Layers size={14} /> Sources
-              </button>
-
-              <button
-                type="button"
-                className={`nuvio-pill ${sidePanel === 'subtitles' ? 'active' : ''}`}
+                className="action"
                 onClick={() => setSidePanel((p) => (p === 'subtitles' ? null : 'subtitles'))}
               >
-                <Captions size={14} /> Subtitles
+                <svg><use href="#icon-subs" /></svg>
+                <span>Subs</span>
               </button>
 
               <button
                 type="button"
-                className={`nuvio-pill ${sidePanel === 'audio' ? 'active' : ''}`}
+                className="action"
                 onClick={() => setSidePanel((p) => (p === 'audio' ? null : 'audio'))}
               >
-                <SlidersHorizontal size={14} /> Audio
+                <svg><use href="#icon-audio" /></svg>
+                <span>Audio</span>
+              </button>
+
+              <button
+                type="button"
+                className="action"
+                onClick={() => setSidePanel((p) => (p === 'sources' ? null : 'sources'))}
+              >
+                <svg><use href="#icon-source" /></svg>
+                <span>Sources</span>
               </button>
 
               {target.contentType === 'series' && seriesEpisodes.length > 0 && (
                 <button
                   type="button"
-                  className={`nuvio-pill ${sidePanel === 'episodes' ? 'active' : ''}`}
+                  className="action"
                   onClick={() => setSidePanel((p) => (p === 'episodes' ? null : 'episodes'))}
                 >
-                  <Tv size={14} /> Episodes
-                </button>
-              )}
-
-              {document.pictureInPictureEnabled && (
-                <button
-                  type="button"
-                  className="nuvio-player-icon-btn"
-                  title="Picture in Picture"
-                  aria-label="Picture in Picture"
-                  onClick={() => {
-                    if (document.pictureInPictureElement) {
-                      void document.exitPictureInPicture();
-                    } else if (videoRef.current) {
-                      void videoRef.current.requestPictureInPicture().catch(() => undefined);
-                    }
-                  }}
-                >
-                  <PictureInPicture2 size={17} />
+                  <svg><use href="#icon-episodes" /></svg>
+                  <span>Episodes</span>
                 </button>
               )}
 
               <button
                 type="button"
-                className="nuvio-player-icon-btn"
-                title="Fullscreen"
-                aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
-                onClick={toggleFullscreen}
+                className="action"
+                onClick={() => setSidePanel((p) => (p === 'info' ? null : 'info'))}
               >
-                {isFullscreen ? <Minimize size={17} /> : <Maximize size={17} />}
+                <svg><use href="#icon-info" /></svg>
+                <span>Stream info</span>
+              </button>
+            </div>
+
+            <div className="playback-status">
+              <div className="volume-control">
+                <button
+                  type="button"
+                  className="volume-button"
+                  aria-label={muted || volumeLevel === 0 ? 'Unmute' : 'Mute'}
+                  onClick={() => {
+                    const nextMuted = !muted;
+                    setMuted(nextMuted);
+                    if (videoRef.current) videoRef.current.muted = nextMuted;
+                  }}
+                >
+                  <svg><use href={muted || volumeLevel === 0 ? '#icon-volume-off' : '#icon-volume'} /></svg>
+                </button>
+                <input
+                  type="range"
+                  aria-label="Volume"
+                  className="volume-slider"
+                  min={0}
+                  max={200}
+                  value={muted ? 0 : volumeLevel}
+                  style={{ '--volume-position': `${((muted ? 0 : volumeLevel) / 200) * 100}%` } as React.CSSProperties}
+                  onChange={(e) => applyVolumeLevel(Number(e.target.value))}
+                />
+              </div>
+
+              <button
+                type="button"
+                className="time-label"
+                title="Toggle remaining time"
+                onClick={() => setShowRemaining((v) => !v)}
+              >
+                {showRemaining && duration > currentTime
+                  ? `-${formatTime(duration - currentTime)} / ${formatTime(duration)}`
+                  : `${formatTime(currentTime)} / ${formatTime(duration)}`}
               </button>
             </div>
           </div>
-        </div>
+        </section>
       </div>
 
-      {/* Side Panels */}
+      {/* Exact .track-panel Modal Drawer */}
       {sidePanel && (
-        <aside className="nuvio-player-drawer" onClick={(e) => e.stopPropagation()}>
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              padding: '16px 18px',
-              borderBottom: '1px solid var(--border)',
-            }}
-          >
-            <div style={{ fontSize: 15, fontWeight: 700, textTransform: 'capitalize' }}>{sidePanel}</div>
-            <button type="button" onClick={() => setSidePanel(null)}>
-              <X size={18} />
-            </button>
-          </div>
+        <div className="track-panel-backdrop" onClick={() => setSidePanel(null)}>
+          <aside className="track-panel" onClick={(e) => e.stopPropagation()}>
+            <div className="track-header">
+              <span style={{ textTransform: 'capitalize' }}>
+                {sidePanel === 'info' ? 'Stream Info' : sidePanel === 'party' ? 'Watch Party' : sidePanel}
+              </span>
+              <button
+                type="button"
+                className="header-btn"
+                style={{ width: 32, height: 32 }}
+                aria-label="Close panel"
+                onClick={() => setSidePanel(null)}
+              >
+                <svg><use href="#icon-close" /></svg>
+              </button>
+            </div>
 
-          <div style={{ flex: 1, overflowY: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {sidePanel === 'sources' && (
-              <>
-                {streams.filter((s) => Boolean(s.url)).map((s) => {
-                  const isCurrent = s.url === rawStreamUrl;
-                  return (
-                    <button
-                      key={s.id}
-                      type="button"
-                      onClick={() => {
-                        if (s.url) {
-                          setActiveStream(s);
-                          setRawStreamUrl(s.url);
-                          setSidePanel(null);
-                        }
-                      }}
-                      style={{
-                        textAlign: 'left',
-                        padding: 12,
-                        borderRadius: 12,
-                        background: isCurrent ? 'color-mix(in srgb, var(--accent) 18%, transparent)' : 'rgba(255,255,255,0.05)',
-                        border: isCurrent ? '1px solid var(--accent)' : '1px solid var(--border)',
-                      }}
-                    >
-                      <div style={{ fontSize: 13, fontWeight: 700 }}>{s.name}</div>
-                      <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>{s.description}</div>
-                    </button>
-                  );
-                })}
-                {streams.filter((s) => Boolean(s.url)).length === 0 && (
-                  <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>No alternate direct sources loaded.</div>
-                )}
-              </>
-            )}
+            <div style={{ flex: 1, overflowY: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {sidePanel === 'sources' && (
+                <>
+                  {streams.filter((s) => Boolean(s.url)).map((s) => {
+                    const isCurrent = s.url === rawStreamUrl;
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => {
+                          if (s.url) {
+                            setActiveStream(s);
+                            setRawStreamUrl(s.url);
+                            setSidePanel(null);
+                          }
+                        }}
+                        style={{
+                          textAlign: 'left',
+                          padding: 12,
+                          borderRadius: 14,
+                          background: isCurrent ? 'color-mix(in srgb, var(--accent) 18%, transparent)' : 'rgba(255,255,255,0.05)',
+                          border: isCurrent ? '1px solid var(--accent)' : '0.5px solid var(--border)',
+                        }}
+                      >
+                        <div style={{ fontSize: 13, fontWeight: 700 }}>{s.name}</div>
+                        <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>{s.description}</div>
+                      </button>
+                    );
+                  })}
+                  {streams.filter((s) => Boolean(s.url)).length === 0 && (
+                    <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>No alternate direct sources loaded.</div>
+                  )}
+                </>
+              )}
 
-            {sidePanel === 'subtitles' && (
-              <>
-                <div className="nuvio-card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-                    <span>Timing Offset: {subOffsetSec >= 0 ? `+${subOffsetSec.toFixed(1)}s` : `${subOffsetSec.toFixed(1)}s`}</span>
-                    <button type="button" onClick={() => setSubOffsetSec(0)} style={{ color: 'var(--accent)' }}>
-                      Reset
-                    </button>
+              {sidePanel === 'subtitles' && (
+                <>
+                  <div style={{ padding: 12, borderRadius: 16, background: 'rgba(255,255,255,0.04)', display: 'flex', flexDirection: 'column', gap: 12 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13 }}>
+                      <span>Subtitle Delay</span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <button
+                          type="button"
+                          className="round-step"
+                          onClick={() => setSubOffsetSec((v) => Math.max(-10, Number((v - 0.1).toFixed(1))))}
+                        >
+                          -
+                        </button>
+                        <span style={{ minWidth: 52, textAlign: 'center', fontVariantNumeric: 'tabular-nums' }}>
+                          {subOffsetSec >= 0 ? `+${subOffsetSec.toFixed(1)}s` : `${subOffsetSec.toFixed(1)}s`}
+                        </span>
+                        <button
+                          type="button"
+                          className="round-step"
+                          onClick={() => setSubOffsetSec((v) => Math.min(10, Number((v + 0.1).toFixed(1))))}
+                        >
+                          +
+                        </button>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13 }}>
+                      <span>Font Size ({playerSettings.subtitleFontSize}px)</span>
+                      <input
+                        type="range"
+                        min={16}
+                        max={48}
+                        step={2}
+                        value={playerSettings.subtitleFontSize}
+                        onChange={(e) => updatePlayerSettings({ subtitleFontSize: Number(e.target.value) })}
+                      />
+                    </div>
+
+                    <label className="nuvio-btn nuvio-btn-glass" style={{ height: 34, fontSize: 12, cursor: 'pointer' }}>
+                      <Upload size={14} /> Upload Local .SRT / .VTT
+                      <input
+                        type="file"
+                        accept=".srt,.vtt"
+                        hidden
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) handleLocalSubtitleUpload(f);
+                        }}
+                      />
+                    </label>
                   </div>
-                  <input
-                    type="range"
-                    min={-10}
-                    max={10}
-                    step={0.1}
-                    value={subOffsetSec}
-                    onChange={(e) => setSubOffsetSec(Number(e.target.value))}
-                  />
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-                    <span>Font Size: {playerSettings.subtitleFontSize}px</span>
-                    <input
-                      type="range"
-                      min={16}
-                      max={48}
-                      step={2}
-                      value={playerSettings.subtitleFontSize}
-                      onChange={(e) => updatePlayerSettings({ subtitleFontSize: Number(e.target.value) })}
-                    />
-                  </div>
-                  <label className="nuvio-btn nuvio-btn-glass" style={{ height: 34, fontSize: 12, cursor: 'pointer' }}>
-                    <Upload size={14} /> Upload Local .SRT / .VTT
-                    <input
-                      type="file"
-                      accept=".srt,.vtt"
-                      hidden
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (f) handleLocalSubtitleUpload(f);
-                      }}
-                    />
-                  </label>
-                </div>
 
-                <button
-                  type="button"
-                  onClick={() => void handleSelectSubtitle('off')}
-                  style={{
-                    textAlign: 'left',
-                    padding: '10px 12px',
-                    borderRadius: 10,
-                    background: activeSubId === 'off' ? 'var(--accent)' : 'rgba(255,255,255,0.05)',
-                    color: activeSubId === 'off' ? 'var(--on-accent)' : '#fff',
-                    fontWeight: 600,
-                    fontSize: 13,
-                  }}
-                >
-                  Off
-                </button>
-
-                {loadingSubs && <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Searching subtitle addons...</div>}
-
-                {subtitles.map((sub) => (
                   <button
-                    key={sub.id}
                     type="button"
-                    onClick={() => void handleSelectSubtitle(sub)}
+                    onClick={() => void handleSelectSubtitle('off')}
                     style={{
                       textAlign: 'left',
                       padding: '10px 12px',
-                      borderRadius: 10,
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      background: activeSubId === sub.id ? 'color-mix(in srgb, var(--accent) 20%, transparent)' : 'rgba(255,255,255,0.05)',
-                      border: activeSubId === sub.id ? '1px solid var(--accent)' : '1px solid transparent',
+                      borderRadius: 12,
+                      background: activeSubId === 'off' ? 'var(--accent)' : 'rgba(255,255,255,0.05)',
+                      color: activeSubId === 'off' ? 'var(--on-accent)' : '#fff',
+                      fontWeight: 600,
                       fontSize: 13,
                     }}
                   >
-                    <span>{sub.label || sub.lang}</span>
-                    {activeSubId === sub.id && <Check size={14} />}
+                    Off
                   </button>
-                ))}
-              </>
-            )}
 
-            {sidePanel === 'audio' && (
-              <>
-                <div className="nuvio-card" style={{ padding: 14 }}>
-                  <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>
-                    Volume Boost: {boostPct}%
-                  </div>
-                  <input
-                    type="range"
-                    min={100}
-                    max={200}
-                    step={10}
-                    value={boostPct}
-                    onChange={(e) => applyBoost(Number(e.target.value))}
-                    style={{ width: '100%' }}
-                  />
-                </div>
-                {hlsAudioTracks.length > 0 ? (
-                  hlsAudioTracks.map((t) => (
+                  {loadingSubs && <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Searching subtitle addons...</div>}
+
+                  {subtitles.map((sub) => (
                     <button
-                      key={t.id}
+                      key={sub.id}
                       type="button"
-                      onClick={() => {
-                        setActiveAudioTrackId(t.id);
-                        if (hlsRef.current) hlsRef.current.audioTrack = t.id;
-                      }}
+                      onClick={() => void handleSelectSubtitle(sub)}
                       style={{
                         textAlign: 'left',
                         padding: '10px 12px',
-                        borderRadius: 10,
-                        background: activeAudioTrackId === t.id ? 'var(--accent)' : 'rgba(255,255,255,0.05)',
-                        color: activeAudioTrackId === t.id ? 'var(--on-accent)' : '#fff',
+                        borderRadius: 12,
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        background: activeSubId === sub.id ? 'color-mix(in srgb, var(--accent) 20%, transparent)' : 'rgba(255,255,255,0.05)',
+                        border: activeSubId === sub.id ? '1px solid var(--accent)' : '1px solid transparent',
                         fontSize: 13,
-                        fontWeight: 600,
                       }}
                     >
-                      {t.name}
+                      <span>{sub.label || sub.lang}</span>
+                      {activeSubId === sub.id && <Check size={14} />}
                     </button>
-                  ))
-                ) : (
-                  <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>Default audio track active.</div>
-                )}
-              </>
-            )}
+                  ))}
+                </>
+              )}
 
-            {sidePanel === 'episodes' && (
-              <>
-                {seriesEpisodes.map((ep) => {
-                  const isCurr = ep.id === target.videoId;
-                  return (
-                    <button
-                      key={ep.id}
-                      type="button"
-                      onClick={() => void switchToEpisode(ep)}
-                      style={{
-                        textAlign: 'left',
-                        padding: 10,
-                        borderRadius: 10,
-                        background: isCurr ? 'color-mix(in srgb, var(--accent) 20%, transparent)' : 'rgba(255,255,255,0.05)',
-                        border: isCurr ? '1px solid var(--accent)' : '1px solid transparent',
-                      }}
-                    >
-                      <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--accent)' }}>
-                        S{ep.season ?? 1} · E{ep.episode ?? ep.number ?? 1}
-                      </div>
-                      <div style={{ fontSize: 13, fontWeight: 600, marginTop: 2 }}>
-                        {ep.title || ep.name || `Episode ${ep.episode ?? ep.number}`}
-                      </div>
-                    </button>
-                  );
-                })}
-              </>
-            )}
-
-            {sidePanel === 'party' && (
-              <>
-                {!user ? (
-                  <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
-                    Sign in with a Nuvio account to host or join Watch Parties.
+              {sidePanel === 'audio' && (
+                <>
+                  <div style={{ padding: 14, borderRadius: 14, background: 'rgba(255,255,255,0.04)' }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>
+                      Volume / Boost: {volumeLevel}%
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={200}
+                      step={5}
+                      value={volumeLevel}
+                      onChange={(e) => applyVolumeLevel(Number(e.target.value))}
+                      style={{ width: '100%' }}
+                    />
                   </div>
-                ) : activeParty ? (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 12, height: '100%' }}>
-                    <div className="nuvio-card" style={{ padding: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <div>
-                        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>ROOM CODE</div>
-                        <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--accent)' }}>{activeParty.code}</div>
-                      </div>
+                  {hlsAudioTracks.length > 0 ? (
+                    hlsAudioTracks.map((t) => (
                       <button
+                        key={t.id}
                         type="button"
-                        className="nuvio-btn nuvio-btn-glass"
-                        style={{ height: 32 }}
                         onClick={() => {
-                          void navigator.clipboard.writeText(activeParty.code);
-                          showToast('Copied party code', 'success');
+                          setActiveAudioTrackId(t.id);
+                          if (hlsRef.current) hlsRef.current.audioTrack = t.id;
+                        }}
+                        style={{
+                          textAlign: 'left',
+                          padding: '10px 12px',
+                          borderRadius: 12,
+                          background: activeAudioTrackId === t.id ? 'var(--accent)' : 'rgba(255,255,255,0.05)',
+                          color: activeAudioTrackId === t.id ? 'var(--on-accent)' : '#fff',
+                          fontSize: 13,
+                          fontWeight: 600,
                         }}
                       >
-                        <Copy size={13} /> Copy
+                        {t.name}
                       </button>
-                    </div>
+                    ))
+                  ) : (
+                    <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>Default audio track active.</div>
+                  )}
+                </>
+              )}
 
-                    <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
-                      {partyChat.map((m) => (
-                        <div key={m.id} style={{ padding: '8px 10px', borderRadius: 10, background: 'rgba(255,255,255,0.05)' }}>
-                          <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--accent)' }}>{m.member_name}</div>
-                          <div style={{ fontSize: 13, marginTop: 2 }}>{m.body}</div>
+              {sidePanel === 'episodes' && (
+                <>
+                  {seriesEpisodes.map((ep) => {
+                    const isCurr = ep.id === target.videoId;
+                    return (
+                      <button
+                        key={ep.id}
+                        type="button"
+                        onClick={() => void switchToEpisode(ep)}
+                        style={{
+                          textAlign: 'left',
+                          padding: 10,
+                          borderRadius: 12,
+                          background: isCurr ? 'color-mix(in srgb, var(--accent) 20%, transparent)' : 'rgba(255,255,255,0.05)',
+                          border: isCurr ? '1px solid var(--accent)' : '1px solid transparent',
+                        }}
+                      >
+                        <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--accent)' }}>
+                          S{ep.season ?? 1} · E{ep.episode ?? ep.number ?? 1}
                         </div>
-                      ))}
-                    </div>
+                        <div style={{ fontSize: 13, fontWeight: 600, marginTop: 2 }}>
+                          {ep.title || ep.name || `Episode ${ep.episode ?? ep.number}`}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </>
+              )}
 
-                    <form
-                      onSubmit={async (e) => {
-                        e.preventDefault();
-                        if (!chatDraft.trim()) return;
-                        await sendPartyChatMessage(activeParty.id, chatDraft);
-                        setChatDraft('');
-                        const msgs = await listPartyChatMessages(activeParty.id);
-                        setPartyChat(msgs);
-                      }}
-                      style={{ display: 'flex', gap: 8 }}
-                    >
-                      <input
-                        className="nuvio-input"
-                        style={{ height: 38 }}
-                        placeholder="Send message..."
-                        value={chatDraft}
-                        onChange={(e) => setChatDraft(e.target.value)}
-                      />
-                      <button type="submit" className="nuvio-btn nuvio-btn-primary" style={{ height: 38, padding: '0 12px' }}>
-                        <Send size={14} />
-                      </button>
-                    </form>
+              {sidePanel === 'info' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10, fontSize: 13 }}>
+                  <div><strong>Title:</strong> {target.title}</div>
+                  {target.subtitle && <div><strong>Episode:</strong> {target.subtitle}</div>}
+                  <div><strong>Provider:</strong> {activeStream?.addonName || 'Direct'}</div>
+                  <div><strong>Resolution:</strong> {activeStream?.badges.resolution || 'Auto'}</div>
+                  <div><strong>Mode:</strong> {usingProxy ? 'Edge Proxy (/api/stream)' : 'Direct HTTPS'}</div>
+                  <div style={{ wordBreak: 'break-all', color: 'var(--text-muted)', fontSize: 12 }}>
+                    {rawStreamUrl}
                   </div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                    <button
-                      type="button"
-                      className="nuvio-btn nuvio-btn-primary"
-                      onClick={async () => {
-                        try {
-                          const p = await createWatchParty(
-                            activeProfile.name,
-                            activeProfile.profileIndex,
-                            {
-                              key: `${target.contentType}:${target.contentId}`,
-                              content_id: target.contentId,
-                              content_type: target.contentType,
-                              title: target.title,
-                              poster: target.poster,
-                              season: target.season,
-                              episode: target.episode,
-                            },
-                            {
-                              paused: !playing,
-                              position_ms: Math.round(currentTime * 1000),
-                              rate: speed,
-                              at: Date.now(),
-                              seq: 1,
-                            },
-                          );
-                          setActiveParty(p);
-                          showToast(`Party started: ${p.code}`, 'success');
-                        } catch (err) {
-                          showToast(err instanceof Error ? err.message : 'Failed to start party', 'error');
-                        }
-                      }}
-                    >
-                      Create Watch Party
-                    </button>
-                    <form
-                      onSubmit={async (e) => {
-                        e.preventDefault();
-                        try {
-                          const p = await joinWatchParty(
-                            partyJoinCode,
-                            activeProfile.name,
-                            activeProfile.profileIndex,
-                          );
-                          setActiveParty(p);
-                          showToast(`Joined party ${p.code}`, 'success');
-                        } catch (err) {
-                          showToast(err instanceof Error ? err.message : 'Failed to join party', 'error');
-                        }
-                      }}
-                      style={{ display: 'flex', gap: 8 }}
-                    >
-                      <input
-                        className="nuvio-input"
-                        style={{ height: 38 }}
-                        placeholder="Room code"
-                        value={partyJoinCode}
-                        onChange={(e) => setPartyJoinCode(e.target.value)}
-                      />
-                      <button type="submit" className="nuvio-btn nuvio-btn-glass" style={{ height: 38 }}>
-                        Join
+                </div>
+              )}
+
+              {sidePanel === 'party' && (
+                <>
+                  {!user ? (
+                    <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+                      Sign in with a Nuvio account to host or join Watch Parties.
+                    </div>
+                  ) : activeParty ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, height: '100%' }}>
+                      <div style={{ padding: 12, borderRadius: 14, background: 'rgba(255,255,255,0.04)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <div>
+                          <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>ROOM CODE</div>
+                          <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--accent)' }}>{activeParty.code}</div>
+                        </div>
+                        <button
+                          type="button"
+                          className="nuvio-btn nuvio-btn-glass"
+                          style={{ height: 32 }}
+                          onClick={() => {
+                            void navigator.clipboard.writeText(activeParty.code);
+                            showToast('Copied party code', 'success');
+                          }}
+                        >
+                          <Copy size={13} /> Copy
+                        </button>
+                      </div>
+
+                      <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                        {partyChat.map((m) => (
+                          <div key={m.id} style={{ padding: '8px 10px', borderRadius: 10, background: 'rgba(255,255,255,0.05)' }}>
+                            <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--accent)' }}>{m.member_name}</div>
+                            <div style={{ fontSize: 13, marginTop: 2 }}>{m.body}</div>
+                          </div>
+                        ))}
+                      </div>
+
+                      <form
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          if (!chatDraft.trim()) return;
+                          await sendPartyChatMessage(activeParty.id, chatDraft);
+                          setChatDraft('');
+                          const msgs = await listPartyChatMessages(activeParty.id);
+                          setPartyChat(msgs);
+                        }}
+                        style={{ display: 'flex', gap: 8 }}
+                      >
+                        <input
+                          className="nuvio-input"
+                          style={{ height: 38 }}
+                          placeholder="Send message..."
+                          value={chatDraft}
+                          onChange={(e) => setChatDraft(e.target.value)}
+                        />
+                        <button type="submit" className="nuvio-btn nuvio-btn-primary" style={{ height: 38, padding: '0 12px' }}>
+                          <Send size={14} />
+                        </button>
+                      </form>
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                      <button
+                        type="button"
+                        className="nuvio-btn nuvio-btn-primary"
+                        onClick={async () => {
+                          try {
+                            const p = await createWatchParty(
+                              activeProfile.name,
+                              activeProfile.profileIndex,
+                              {
+                                key: `${target.contentType}:${target.contentId}`,
+                                content_id: target.contentId,
+                                content_type: target.contentType,
+                                title: target.title,
+                                poster: target.poster,
+                                season: target.season,
+                                episode: target.episode,
+                              },
+                              {
+                                paused: !playing,
+                                position_ms: Math.round(currentTime * 1000),
+                                rate: speed,
+                                at: Date.now(),
+                                seq: 1,
+                              },
+                            );
+                            setActiveParty(p);
+                            showToast(`Party started: ${p.code}`, 'success');
+                          } catch (err) {
+                            showToast(err instanceof Error ? err.message : 'Failed to start party', 'error');
+                          }
+                        }}
+                      >
+                        Create Watch Party
                       </button>
-                    </form>
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-        </aside>
+                      <form
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          try {
+                            const p = await joinWatchParty(
+                              partyJoinCode,
+                              activeProfile.name,
+                              activeProfile.profileIndex,
+                            );
+                            setActiveParty(p);
+                            showToast(`Joined party ${p.code}`, 'success');
+                          } catch (err) {
+                            showToast(err instanceof Error ? err.message : 'Failed to join party', 'error');
+                          }
+                        }}
+                        style={{ display: 'flex', gap: 8 }}
+                      >
+                        <input
+                          className="nuvio-input"
+                          style={{ height: 38 }}
+                          placeholder="Room code"
+                          value={partyJoinCode}
+                          onChange={(e) => setPartyJoinCode(e.target.value)}
+                        />
+                        <button type="submit" className="nuvio-btn nuvio-btn-glass" style={{ height: 38 }}>
+                          Join
+                        </button>
+                      </form>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </aside>
+        </div>
       )}
     </div>
   );

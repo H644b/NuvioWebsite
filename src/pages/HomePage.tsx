@@ -6,7 +6,7 @@ import { ContinueWatchingRow } from '../components/home/ContinueWatchingRow';
 import { HeroCarousel } from '../components/home/HeroCarousel';
 import { StreamPickerModal, type StreamPickerTarget } from '../components/streams/StreamPickerModal';
 import { useNuvio } from '../context/NuvioContext';
-import { addonSupportsResource, fetchAddonCatalog, fetchMetaFromAddons } from '../lib/addons';
+import { addonSupportsResource, fetchAddonCatalog } from '../lib/addons';
 import type { ManagedAddon, MetaPreview, WatchProgressEntry } from '../types/nuvio';
 
 interface LoadedCatalogRow {
@@ -101,36 +101,6 @@ export function HomePage() {
     return merged;
   }, [rows]);
 
-  const handlePlayPreview = async (item: MetaPreview) => {
-    if (item.type === 'series') {
-      const meta = await fetchMetaFromAddons(addons, item.type, item.id);
-      const firstEp = meta?.videos?.find((v) => (v.season ?? 0) > 0) || meta?.videos?.[0];
-      if (firstEp) {
-        setStreamTarget({
-          contentId: item.id,
-          contentType: item.type,
-          videoId: firstEp.id,
-          title: item.name,
-          subtitle: `S${firstEp.season ?? 1} · E${firstEp.episode ?? firstEp.number ?? 1} — ${firstEp.title || firstEp.name || ''}`,
-          poster: item.poster,
-          background: item.background,
-          tmdbId: meta?.moviedb_id,
-          season: firstEp.season ?? 1,
-          episode: firstEp.episode ?? firstEp.number ?? 1,
-        });
-        return;
-      }
-    }
-    setStreamTarget({
-      contentId: item.id,
-      contentType: item.type,
-      videoId: item.id,
-      title: item.name,
-      poster: item.poster,
-      background: item.background,
-    });
-  };
-
   const handleResumeEntry = (entry: WatchProgressEntry) => {
     setStreamTarget({
       contentId: entry.contentId,
@@ -150,9 +120,9 @@ export function HomePage() {
 
   return (
     <div style={{ paddingBottom: 96 }}>
-      {appearance.heroEnabled && <HeroCarousel items={heroItems} onPlayItem={(item) => void handlePlayPreview(item)} />}
+      {appearance.heroEnabled && <HeroCarousel items={heroItems} />}
 
-      <div style={{ paddingTop: appearance.heroEnabled ? 12 : appearance.navLayout === 'TopBar' ? 88 : 28 }}>
+      <div style={{ paddingTop: appearance.heroEnabled ? 8 : appearance.navLayout === 'TopBar' ? 84 : 28 }}>
         <ContinueWatchingRow onSelectEntry={handleResumeEntry} />
 
         {rows.length === 0 && addons.every((a) => !a.isRefreshing) ? (

@@ -1,10 +1,12 @@
 import { useMemo, useState } from 'react';
-import { Bookmark, Check, Search } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { Bookmark, CalendarDays, Check, Search } from 'lucide-react';
 import { PosterCard } from '../components/home/PosterCard';
 import { useNuvio } from '../context/NuvioContext';
 import type { MetaPreview } from '../types/nuvio';
 
 export function LibraryPage() {
+  const navigate = useNavigate();
   const { appearance, library, watchProgress, watchedItems } = useNuvio();
   const [tab, setTab] = useState<'all' | 'movie' | 'series' | 'progress' | 'watched'>('all');
   const [sort, setSort] = useState<'added' | 'title' | 'rating'>('added');
@@ -75,12 +77,7 @@ export function LibraryPage() {
   return (
     <div className={`nuvio-page ${appearance.navLayout === 'TopBar' ? 'with-topbar' : ''}`}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 16, marginBottom: 22 }}>
-        <div>
-          <h1 style={{ margin: 0, fontSize: 28, fontWeight: 700, letterSpacing: '-0.02em' }}>Library</h1>
-          <div style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 4 }}>
-            {library.length} saved · {watchProgress.length} in progress · {watchedItems.length} watched
-          </div>
-        </div>
+        <h1 className="nuvio-page-title">Library</h1>
 
         <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
           <div style={{ position: 'relative', width: 220 }}>
@@ -103,6 +100,25 @@ export function LibraryPage() {
             <option value="title">Title A–Z</option>
             <option value="rating">Highest Rated</option>
           </select>
+          <button
+            type="button"
+            title="Release Calendar"
+            aria-label="Release Calendar"
+            onClick={() => navigate('/calendar')}
+            style={{
+              width: 40,
+              height: 40,
+              borderRadius: 12,
+              background: 'var(--bg-elevated)',
+              border: '0.5px solid var(--border)',
+              color: 'var(--text-primary)',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <CalendarDays size={18} />
+          </button>
         </div>
       </div>
 
@@ -139,7 +155,7 @@ export function LibraryPage() {
           </div>
         </div>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(164px, 1fr))', gap: 20 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(158px, 1fr))', gap: 18 }}>
           {items.map((item) => (
             <PosterCard key={`${item.type}:${item.id}`} item={item} />
           ))}

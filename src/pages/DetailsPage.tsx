@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Bookmark, Check, Film, Grid3X3, List, Play, Star, Tv, Users, X } from 'lucide-react';
 import { PosterCard } from '../components/home/PosterCard';
@@ -58,6 +58,7 @@ export function DetailsPage() {
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
+    setLogoFailed(false);
     fetchMetaFromAddons(addons, decodedType, decodedId)
       .then((res) => {
         if (cancelled) return;
@@ -192,7 +193,7 @@ export function DetailsPage() {
   if (loading && !meta) {
     return (
       <div style={{ padding: 36 }}>
-        <div className="nuvio-skeleton" style={{ height: 420, borderRadius: 20, marginBottom: 24 }} />
+        <div className="nuvio-skeleton" style={{ height: 520, borderRadius: 24, marginBottom: 24 }} />
         <div className="nuvio-skeleton" style={{ height: 32, width: 280, marginBottom: 12 }} />
         <div className="nuvio-skeleton" style={{ height: 80, width: '60%' }} />
       </div>
@@ -202,8 +203,22 @@ export function DetailsPage() {
   if (!meta) {
     return (
       <div className="nuvio-page">
-        <button type="button" className="nuvio-btn nuvio-btn-glass" onClick={() => navigate(-1)}>
-          <ArrowLeft size={16} /> Back
+        <button
+          type="button"
+          aria-label="Back"
+          onClick={() => navigate(-1)}
+          style={{
+            width: 36,
+            height: 36,
+            borderRadius: 12,
+            background: 'var(--bg-elevated)',
+            color: 'var(--text-primary)',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <ArrowLeft size={18} />
         </button>
         <div style={{ padding: '48px 0', color: 'var(--text-muted)' }}>
           Could not load metadata for {decodedId}.
@@ -212,16 +227,33 @@ export function DetailsPage() {
     );
   }
 
+  const metaParts: Array<{ key: string; node: React.ReactNode }> = [];
+  if (meta.imdbRating && Number(meta.imdbRating) > 0) {
+    metaParts.push({
+      key: 'imdb',
+      node: (
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: '#FFD45C', fontWeight: 700 }}>
+          <img src="/assets/rating_imdb.png" alt="IMDb" style={{ height: 14 }} />
+          {Number(meta.imdbRating).toFixed(1)}
+        </span>
+      ),
+    });
+  }
+  if (meta.releaseInfo || meta.year) metaParts.push({ key: 'year', node: <span>{meta.releaseInfo || meta.year}</span> });
+  if (meta.runtime) metaParts.push({ key: 'runtime', node: <span>{meta.runtime}</span> });
+  if (meta.status) metaParts.push({ key: 'status', node: <span>{meta.status}</span> });
+
   return (
     <div style={{ paddingBottom: 96 }}>
-      {/* Hero Section */}
+      {/* DesktopDetailHero (DesktopDetailHero.kt) */}
       <section
         style={{
           position: 'relative',
-          minHeight: 'clamp(460px, 64vh, 660px)',
+          minHeight: 'min(78vh, 660px)',
           display: 'flex',
           alignItems: 'flex-end',
           overflow: 'hidden',
+          background: 'var(--bg)',
         }}
       >
         {(meta.background || meta.poster) && (
@@ -230,99 +262,202 @@ export function DetailsPage() {
             alt={meta.name}
             style={{
               position: 'absolute',
-              inset: 0,
-              width: '100%',
+              top: 0,
+              right: 0,
+              width: '82%',
               height: '100%',
               objectFit: 'cover',
-              objectPosition: 'center 25%',
+              objectPosition: 'center 22%',
             }}
           />
         )}
+
+        {/* Exact 6-stop horizontal left fade + bottom bg fade */}
         <div
           style={{
             position: 'absolute',
             inset: 0,
             background:
-              'linear-gradient(90deg, rgba(10,10,12,0.95) 0%, rgba(10,10,12,0.68) 46%, rgba(10,10,12,0.2) 100%)',
+              'linear-gradient(90deg, var(--bg) 0%, var(--bg) 16%, color-mix(in srgb, var(--bg) 96%, transparent) 28%, color-mix(in srgb, var(--bg) 82%, transparent) 44%, color-mix(in srgb, var(--bg) 35%, transparent) 68%, color-mix(in srgb, var(--bg) 6%, transparent) 88%, transparent 100%)',
           }}
         />
         <div
           style={{
             position: 'absolute',
-            inset: 0,
-            background: 'linear-gradient(180deg, rgba(10,10,12,0.3) 0%, rgba(10,10,12,0.12) 45%, var(--bg) 100%)',
+            left: 0,
+            right: 0,
+            bottom: 0,
+            height: 160,
+            background: 'linear-gradient(180deg, transparent 0%, var(--bg) 100%)',
           }}
         />
 
+        {/* NuvioBackButton (36x36dp rounded 12dp) */}
         <button
           type="button"
-          className="nuvio-btn nuvio-btn-glass"
+          aria-label="Back"
           onClick={() => navigate(-1)}
-          style={{ position: 'absolute', top: 24, left: 32, zIndex: 4 }}
+          style={{
+            position: 'absolute',
+            top: 24,
+            left: 36,
+            zIndex: 4,
+            width: 36,
+            height: 36,
+            borderRadius: 12,
+            background: 'var(--bg-elevated)',
+            border: '0.5px solid var(--border)',
+            color: 'var(--text-primary)',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
         >
-          <ArrowLeft size={16} /> Back
+          <ArrowLeft size={18} />
         </button>
 
-        <div style={{ position: 'relative', zIndex: 2, padding: '80px 44px 36px', maxWidth: 880 }}>
+        {/* Bottom-left Content Column (max-width: 760dp) */}
+        <div style={{ position: 'relative', zIndex: 2, padding: '96px 44px 40px', maxWidth: 760, width: '100%' }}>
           {meta.logo && !logoFailed ? (
             <img
               src={meta.logo}
               alt={meta.name}
               onError={() => setLogoFailed(true)}
               style={{
-                maxHeight: 110,
-                maxWidth: 'min(420px, 80vw)',
+                maxHeight: 120,
+                maxWidth: 'min(560px, 82vw)',
                 objectFit: 'contain',
-                objectPosition: 'left bottom',
-                marginBottom: 16,
+                objectPosition: 'left center',
+                marginBottom: 20,
+                display: 'block',
               }}
             />
           ) : (
-            <h1 style={{ margin: '0 0 12px', fontSize: 'clamp(30px, 4vw, 48px)', fontWeight: 700 }}>{meta.name}</h1>
+            <h1
+              style={{
+                margin: '0 0 20px',
+                fontSize: 'clamp(34px, 4.2vw, 48px)',
+                lineHeight: '52px',
+                fontWeight: 800,
+                color: 'var(--text-primary)',
+              }}
+            >
+              {meta.name}
+            </h1>
           )}
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginBottom: 14 }}>
-            {meta.imdbRating && Number(meta.imdbRating) > 0 && (
-              <span className="nuvio-badge" style={{ background: 'rgba(255,212,92,0.16)', borderColor: 'rgba(255,212,92,0.35)' }}>
-                <img src="/assets/rating_imdb.png" alt="IMDb" style={{ height: 13 }} />
-                <span style={{ color: '#FFD45C', fontWeight: 700 }}>{Number(meta.imdbRating).toFixed(1)}</span>
-              </span>
-            )}
-            {(meta.releaseInfo || meta.year) && <span className="nuvio-badge">{meta.releaseInfo || meta.year}</span>}
-            {meta.runtime && <span className="nuvio-badge">{meta.runtime}</span>}
-            {meta.status && <span className="nuvio-badge">{meta.status}</span>}
-            {(meta.genres || []).map((g) => (
-              <span key={g} className="nuvio-badge">
-                {g}
-              </span>
-            ))}
-          </div>
+          {metaParts.length > 0 && (
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                gap: 8,
+                fontSize: 14,
+                fontWeight: 600,
+                color: 'rgba(245, 247, 248, 0.85)',
+              }}
+            >
+              {metaParts.map((part, i) => (
+                <Fragment key={part.key}>
+                  {i > 0 && (
+                    <span
+                      style={{
+                        width: 4,
+                        height: 4,
+                        borderRadius: 99,
+                        background: 'rgba(255,255,255,0.45)',
+                        display: 'inline-block',
+                      }}
+                    />
+                  )}
+                  {part.node}
+                </Fragment>
+              ))}
+            </div>
+          )}
+
+          {meta.genres && meta.genres.length > 0 && (
+            <div style={{ marginTop: 12, fontSize: 14, fontWeight: 600, color: 'var(--text-muted)' }}>
+              {meta.genres.slice(0, 4).join(' • ')}
+            </div>
+          )}
 
           {meta.description && (
-            <p style={{ margin: '0 0 22px', fontSize: 14.5, lineHeight: 1.6, color: 'rgba(245,247,248,0.88)', maxWidth: 700 }}>
+            <p
+              style={{
+                margin: '16px 0 0',
+                fontSize: 16,
+                lineHeight: '22px',
+                color: 'var(--text-secondary)',
+                display: '-webkit-box',
+                WebkitLineClamp: 4,
+                WebkitBoxOrient: 'vertical',
+                overflow: 'hidden',
+              }}
+            >
               {meta.description}
             </p>
           )}
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
-            <button type="button" className="nuvio-btn nuvio-btn-primary" onClick={() => openPlay()}>
-              <Play size={16} fill="currentColor" />
+          {/* DetailActionButtons (max-width: 520dp, height: 52dp) */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 12,
+              marginTop: 28,
+              maxWidth: 520,
+              width: '100%',
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => openPlay()}
+              style={{
+                flex: 1,
+                height: 52,
+                borderRadius: 9999,
+                background: '#F5F7F8',
+                color: '#0D0D0D',
+                fontSize: 16,
+                fontWeight: 600,
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 8,
+              }}
+            >
+              <Play size={20} fill="currentColor" />
               {activeProgress ? 'Resume' : 'Play'}
             </button>
 
             <button
               type="button"
-              className="nuvio-btn nuvio-btn-glass"
+              title={inLib ? 'Remove from Library' : 'Add to Library'}
+              aria-label={inLib ? 'Remove from Library' : 'Add to Library'}
               onClick={() => toggleLibrary(meta)}
+              style={{
+                width: 52,
+                height: 52,
+                borderRadius: 9999,
+                background: inLib ? 'var(--accent)' : 'rgba(255,255,255,0.10)',
+                color: inLib ? 'var(--on-accent)' : '#F5F7F8',
+                border: '1px solid rgba(255,255,255,0.12)',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}
             >
-              <Bookmark size={16} fill={inLib ? 'currentColor' : 'none'} />
-              {inLib ? 'In Library' : 'Add to Library'}
+              <Bookmark size={20} fill={inLib ? 'currentColor' : 'none'} />
             </button>
 
             {decodedType !== 'series' && (
               <button
                 type="button"
-                className="nuvio-btn nuvio-btn-glass"
+                title={movieWatched ? 'Mark Unwatched' : 'Mark Watched'}
+                aria-label={movieWatched ? 'Mark Unwatched' : 'Mark Watched'}
                 onClick={() =>
                   toggleWatched({
                     id: decodedId,
@@ -331,20 +466,65 @@ export function DetailsPage() {
                     markedAtEpochMs: Date.now(),
                   })
                 }
+                style={{
+                  width: 52,
+                  height: 52,
+                  borderRadius: 9999,
+                  background: movieWatched ? 'var(--success)' : 'rgba(255,255,255,0.10)',
+                  color: movieWatched ? '#08150E' : '#F5F7F8',
+                  border: '1px solid rgba(255,255,255,0.12)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                }}
               >
-                <Check size={16} />
-                {movieWatched ? 'Watched' : 'Mark Watched'}
+                <Check size={20} />
               </button>
             )}
 
             {trailerId && (
-              <button type="button" className="nuvio-btn nuvio-btn-glass" onClick={() => setTrailerYtId(trailerId)}>
-                <Film size={16} /> Trailer
+              <button
+                type="button"
+                title="Trailer"
+                aria-label="Trailer"
+                onClick={() => setTrailerYtId(trailerId)}
+                style={{
+                  width: 52,
+                  height: 52,
+                  borderRadius: 9999,
+                  background: 'rgba(255,255,255,0.10)',
+                  color: '#F5F7F8',
+                  border: '1px solid rgba(255,255,255,0.12)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                <Film size={20} />
               </button>
             )}
 
-            <button type="button" className="nuvio-btn nuvio-btn-glass" onClick={() => void handleStartWatchParty()}>
-              <Users size={16} /> Watch Party
+            <button
+              type="button"
+              title="Watch Party"
+              aria-label="Watch Party"
+              onClick={() => void handleStartWatchParty()}
+              style={{
+                width: 52,
+                height: 52,
+                borderRadius: 9999,
+                background: 'rgba(255,255,255,0.10)',
+                color: '#F5F7F8',
+                border: '1px solid rgba(255,255,255,0.12)',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}
+            >
+              <Users size={20} />
             </button>
           </div>
         </div>
@@ -465,7 +645,7 @@ export function DetailsPage() {
                     <div
                       key={ep.id}
                       className="nuvio-card"
-                      style={{ overflow: 'hidden', cursor: 'pointer' }}
+                      style={{ borderRadius: 16, overflow: 'hidden', cursor: 'pointer' }}
                       onClick={() => openPlay(ep)}
                     >
                       <div style={{ position: 'relative', aspectRatio: '16/9', background: '#121216' }}>
@@ -500,7 +680,7 @@ export function DetailsPage() {
                 })}
               </div>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 {episodesForSeason.map((ep) => {
                   const epNum = ep.episode ?? ep.number ?? 1;
                   const epWatched = isWatched(decodedId, selectedSeason, epNum);
@@ -513,6 +693,7 @@ export function DetailsPage() {
                       key={ep.id}
                       className="nuvio-card"
                       style={{
+                        borderRadius: 16,
                         display: 'flex',
                         gap: 16,
                         padding: 12,
@@ -581,11 +762,13 @@ export function DetailsPage() {
                       <button
                         type="button"
                         title={epWatched ? 'Mark Unwatched' : 'Mark Watched'}
+                        aria-label={epWatched ? 'Mark Unwatched' : 'Mark Watched'}
                         className="nuvio-btn nuvio-btn-glass"
                         style={{
                           width: 38,
                           height: 38,
                           padding: 0,
+                          borderRadius: 999,
                           background: epWatched ? 'var(--success)' : undefined,
                           color: epWatched ? '#08150E' : undefined,
                         }}
@@ -614,7 +797,7 @@ export function DetailsPage() {
         {/* Cast */}
         {meta.cast && meta.cast.length > 0 && (
           <section style={{ marginBottom: 38 }}>
-            <h2 style={{ fontSize: 19, fontWeight: 700, marginBottom: 14 }}>Cast &amp; Crew</h2>
+            <h2 style={{ fontSize: 20, fontWeight: 700, marginBottom: 14 }}>Cast &amp; Crew</h2>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
               {meta.cast.slice(0, 16).map((person) => (
                 <span key={person} className="nuvio-pill" style={{ cursor: 'default' }}>
@@ -628,8 +811,8 @@ export function DetailsPage() {
         {/* Recommendations */}
         {recommendations.length > 0 && (
           <section style={{ marginBottom: 38 }}>
-            <h2 style={{ fontSize: 19, fontWeight: 700, marginBottom: 14 }}>More Like This</h2>
-            <div className="no-scrollbar" style={{ display: 'flex', gap: 16, overflowX: 'auto', paddingBottom: 8 }}>
+            <h2 style={{ fontSize: 20, fontWeight: 700, marginBottom: 14 }}>More Like This</h2>
+            <div className="no-scrollbar" style={{ display: 'flex', gap: 14, overflowX: 'auto', paddingBottom: 8 }}>
               {recommendations.map((rec) => (
                 <PosterCard key={rec.id} item={rec} />
               ))}
@@ -643,7 +826,7 @@ export function DetailsPage() {
           <div className="nuvio-modal" style={{ maxWidth: 880 }} onClick={(e) => e.stopPropagation()}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '14px 18px' }}>
               <span style={{ fontWeight: 700 }}>{meta.name} — Trailer</span>
-              <button type="button" onClick={() => setTrailerYtId(null)}>
+              <button type="button" aria-label="Close" onClick={() => setTrailerYtId(null)}>
                 <X size={18} />
               </button>
             </div>

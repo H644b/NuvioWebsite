@@ -1,5 +1,6 @@
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Info, Play, Trash2 } from 'lucide-react';
+import { Info, Trash2 } from 'lucide-react';
 import { useNuvio } from '../../context/NuvioContext';
 import type { WatchProgressEntry } from '../../types/nuvio';
 
@@ -10,6 +11,7 @@ export function ContinueWatchingRow({
 }) {
   const navigate = useNavigate();
   const { watchProgress, removeProgress } = useNuvio();
+  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
 
   const activeItems = watchProgress
     .filter((p) => p.durationMs <= 0 || p.positionMs / p.durationMs < 0.94)
@@ -20,8 +22,8 @@ export function ContinueWatchingRow({
 
   return (
     <section style={{ marginBottom: 32 }}>
-      <div style={{ padding: '0 36px', marginBottom: 14 }}>
-        <h2 style={{ margin: 0, fontSize: 19, fontWeight: 700, letterSpacing: '-0.015em' }}>
+      <div style={{ padding: '0 44px', marginBottom: 12 }}>
+        <h2 style={{ margin: 0, fontSize: 22, lineHeight: '26px', fontWeight: 700, letterSpacing: '-0.02em' }}>
           Continue Watching
         </h2>
       </div>
@@ -32,7 +34,7 @@ export function ContinueWatchingRow({
           display: 'flex',
           gap: 16,
           overflowX: 'auto',
-          padding: '4px 36px 8px',
+          padding: '4px 44px 8px',
         }}
       >
         {activeItems.map((entry) => {
@@ -44,15 +46,18 @@ export function ContinueWatchingRow({
             entry.durationMs > entry.positionMs
               ? Math.max(1, Math.round((entry.durationMs - entry.positionMs) / 60_000))
               : null;
+          const isHovered = hoveredKey === entry.progressKey;
 
           return (
             <div
               key={entry.progressKey}
               style={{
-                width: 274,
+                width: 306,
                 flexShrink: 0,
                 cursor: 'pointer',
               }}
+              onMouseEnter={() => setHoveredKey(entry.progressKey)}
+              onMouseLeave={() => setHoveredKey(null)}
               onClick={() => onSelectEntry(entry)}
             >
               <div
@@ -60,26 +65,30 @@ export function ContinueWatchingRow({
                   position: 'relative',
                   width: '100%',
                   aspectRatio: '16 / 9',
-                  borderRadius: 14,
+                  borderRadius: 'var(--radius-poster)',
                   overflow: 'hidden',
-                  background: 'var(--bg-card)',
-                  border: '1px solid var(--border)',
+                  background: 'var(--bg-elevated)',
+                  boxShadow: '0 8px 24px rgba(0,0,0,0.42)',
+                  transform: isHovered ? 'scale(1.025)' : 'none',
+                  transition: 'transform 200ms var(--ease-nuvio)',
                 }}
               >
                 {(entry.background || entry.poster) && (
                   <img
                     src={entry.background || entry.poster}
                     alt={entry.title || entry.contentId}
-                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                    style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
                   />
                 )}
                 <div
                   style={{
                     position: 'absolute',
                     inset: 0,
-                    background: 'linear-gradient(180deg, rgba(0,0,0,0.12) 0%, rgba(0,0,0,0.75) 100%)',
+                    background: 'linear-gradient(180deg, rgba(0,0,0,0.05) 35%, rgba(0,0,0,0.84) 100%)',
                   }}
                 />
+
+                {/* Hover-only quick actions */}
                 <div
                   style={{
                     position: 'absolute',
@@ -87,11 +96,14 @@ export function ContinueWatchingRow({
                     right: 8,
                     display: 'flex',
                     gap: 6,
+                    opacity: isHovered ? 1 : 0,
+                    transition: 'opacity 160ms ease',
                   }}
                 >
                   <button
                     type="button"
                     title="Details"
+                    aria-label="Details"
                     onClick={(e) => {
                       e.stopPropagation();
                       navigate(`/details/${encodeURIComponent(entry.contentType)}/${encodeURIComponent(entry.contentId)}`);
@@ -100,7 +112,7 @@ export function ContinueWatchingRow({
                       width: 28,
                       height: 28,
                       borderRadius: 99,
-                      background: 'rgba(10,10,12,0.72)',
+                      background: 'rgba(10,10,12,0.75)',
                       color: '#fff',
                       display: 'flex',
                       alignItems: 'center',
@@ -111,7 +123,8 @@ export function ContinueWatchingRow({
                   </button>
                   <button
                     type="button"
-                    title="Remove from Continue Watching"
+                    title="Remove"
+                    aria-label="Remove"
                     onClick={(e) => {
                       e.stopPropagation();
                       removeProgress(entry.progressKey);
@@ -120,7 +133,7 @@ export function ContinueWatchingRow({
                       width: 28,
                       height: 28,
                       borderRadius: 99,
-                      background: 'rgba(10,10,12,0.72)',
+                      background: 'rgba(10,10,12,0.75)',
                       color: '#fff',
                       display: 'flex',
                       alignItems: 'center',
@@ -131,93 +144,60 @@ export function ContinueWatchingRow({
                   </button>
                 </div>
 
+                {/* Bottom-left title + episode overlay matching HomeContinueWatchingSection */}
                 <div
                   style={{
                     position: 'absolute',
-                    inset: 0,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    pointerEvents: 'none',
+                    left: 14,
+                    right: 14,
+                    bottom: 12,
                   }}
                 >
                   <div
                     style={{
-                      width: 44,
-                      height: 44,
-                      borderRadius: 99,
-                      background: 'rgba(255,255,255,0.2)',
-                      backdropFilter: 'blur(10px)',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
+                      fontSize: 14,
+                      fontWeight: 700,
+                      color: '#fff',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
                     }}
                   >
-                    <Play size={18} fill="#fff" />
+                    {entry.title || entry.contentId}
+                  </div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                      color: 'rgba(255,255,255,0.78)',
+                      marginTop: 2,
+                    }}
+                  >
+                    <span>
+                      {typeof entry.season === 'number' && typeof entry.episode === 'number'
+                        ? `S${entry.season} · E${entry.episode}`
+                        : 'Resume'}
+                    </span>
+                    {remainingMin !== null && <span>{remainingMin}m left</span>}
                   </div>
                 </div>
 
-                <div
-                  style={{
-                    position: 'absolute',
-                    left: 12,
-                    right: 12,
-                    bottom: 10,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    fontSize: 11,
-                    fontWeight: 600,
-                    color: 'rgba(255,255,255,0.88)',
-                  }}
-                >
-                  <span>
-                    {typeof entry.season === 'number' && typeof entry.episode === 'number'
-                      ? `S${entry.season} · E${entry.episode}`
-                      : 'Resume'}
-                  </span>
-                  {remainingMin !== null && <span>{remainingMin}m left</span>}
-                </div>
-
+                {/* 4px Progress Bar flush at bottom */}
                 <div
                   style={{
                     position: 'absolute',
                     left: 0,
                     right: 0,
                     bottom: 0,
-                    height: 3.5,
-                    background: 'rgba(255,255,255,0.2)',
+                    height: 4,
+                    background: 'rgba(255,255,255,0.22)',
                   }}
                 >
                   <div style={{ width: `${pct}%`, height: '100%', background: 'var(--accent)' }} />
                 </div>
               </div>
-
-              <div
-                style={{
-                  marginTop: 8,
-                  fontSize: 13,
-                  fontWeight: 600,
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {entry.title || entry.contentId}
-              </div>
-              {entry.episodeTitle && (
-                <div
-                  style={{
-                    fontSize: 11,
-                    color: 'var(--text-muted)',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {entry.episodeTitle}
-                </div>
-              )}
             </div>
           );
         })}

@@ -1,30 +1,53 @@
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
+  ArrowDown,
+  ArrowUp,
   Check,
+  ChevronRight,
+  Code2,
   Database,
   Download,
+  ExternalLink,
   Film,
+  FlaskConical,
   Info,
   KeyRound,
   Layout,
   LogIn,
   LogOut,
   Palette,
+  Plus,
+  Puzzle,
   RefreshCw,
   Server,
   Sparkles,
+  Trash2,
   Upload,
   User,
+  Users,
 } from 'lucide-react';
 import { useNuvio } from '../context/NuvioContext';
+import { RECOMMENDED_ADDONS } from '../lib/addons';
 import { testDebridConnection } from '../lib/debrid';
+import { endWatchParty, joinWatchParty, leaveWatchParty } from '../lib/party';
+import { executePluginScraper } from '../lib/plugins';
 import { loadServerConfiguration, resetToOfficialServer, saveCustomServerConfiguration } from '../lib/supabase';
 import { startTraktDeviceAuth } from '../lib/trakt';
 import { NUVIO_THEMES } from '../styles/themes';
 import type { AppThemeId, DesktopNavLayout, NavBarStyle, PlayerSettings } from '../types/nuvio';
 
-type SettingsSection = 'account' | 'appearance' | 'catalogs' | 'playback' | 'debrid' | 'integrations' | 'about';
+type SettingsSection =
+  | 'account'
+  | 'party'
+  | 'appearance'
+  | 'catalogs'
+  | 'addons'
+  | 'plugins'
+  | 'playback'
+  | 'debrid'
+  | 'integrations'
+  | 'about';
 
 export function SettingsPage() {
   const navigate = useNavigate();
@@ -33,19 +56,30 @@ export function SettingsPage() {
   const [section, setSection] = useState<SettingsSection>(initialSection);
 
   const {
+    activeParty,
     activeProfile,
     addons,
     appearance,
     catalogPrefs,
     debridSettings,
+    installAddon,
+    installPluginRepo,
     integrationSettings,
     lastSyncedAt,
+    moveAddon,
     playerSettings,
+    plugins,
+    refreshAddon,
+    removeAddon,
+    removePluginRepo,
+    setActiveParty,
     setShowProfileGate,
     showToast,
     signOut,
     syncing,
     syncNow,
+    toggleAddon,
+    togglePluginScraper,
     updateAppearance,
     updateCatalogPrefs,
     updateDebridSettings,
@@ -59,6 +93,11 @@ export function SettingsPage() {
   const [serverKey, setServerKey] = useState(currentServer.publishableKey);
   const [testingDebrid, setTestingDebrid] = useState<string | null>(null);
   const [traktPrompt, setTraktPrompt] = useState<{ code: string; url: string } | null>(null);
+  const [addonUrl, setAddonUrl] = useState('');
+  const [pluginUrl, setPluginUrl] = useState('');
+  const [busyAddon, setBusyAddon] = useState(false);
+  const [testOutput, setTestOutput] = useState('');
+  const [partyCodeInput, setPartyCodeInput] = useState('');
 
   const selectSection = (s: SettingsSection) => {
     setSection(s);
@@ -133,53 +172,109 @@ export function SettingsPage() {
     reader.readAsText(file);
   };
 
-  const navItems: Array<{ id: SettingsSection; label: string; icon: typeof User }> = [
-    { id: 'account', label: 'Account & Sync', icon: User },
-    { id: 'appearance', label: 'Appearance', icon: Palette },
-    { id: 'catalogs', label: 'Home & Catalogs', icon: Layout },
-    { id: 'playback', label: 'Playback & Subtitles', icon: Film },
-    { id: 'debrid', label: 'Debrid Services', icon: KeyRound },
-    { id: 'integrations', label: 'TMDB & Trakt', icon: Sparkles },
-    { id: 'about', label: 'Data & About', icon: Info },
+  const groups: Array<{
+    items: Array<{ id?: SettingsSection; label: string; desc: string; icon: typeof User; onClick?: () => void }>;
+  }> = [
+    {
+      items: [
+        { id: 'account', label: 'Account', desc: user ? user.email : 'Guest Mode & Cloud Sync', icon: User },
+        {
+          label: 'Switch Profile',
+          desc: `Active: ${activeProfile.name}`,
+          icon: Users,
+          onClick: () => setShowProfileGate(true),
+        },
+        { id: 'party', label: 'Watch Party', desc: activeParty ? `Room ${activeParty.code}` : 'Join or manage room', icon: Users },
+      ],
+    },
+    {
+      items: [
+        { id: 'appearance', label: 'Appearance', desc: 'Theme, AMOLED & Accent', icon: Palette },
+        { id: 'catalogs', label: 'Home & Catalogs', desc: 'Hero & catalog visibility', icon: Layout },
+      ],
+    },
+    {
+      items: [
+        { id: 'addons', label: 'Addons', desc: `${addons.length} installed`, icon: Puzzle },
+        { id: 'plugins', label: 'Plugins', desc: `${plugins.length} JS repositories`, icon: Code2 },
+        { id: 'playback', label: 'Playback & Subtitles', desc: 'Speed, subtitles & external player', icon: Film },
+      ],
+    },
+    {
+      items: [
+        { id: 'debrid', label: 'Debrid', desc: 'Real-Debrid, AllDebrid, TorBox', icon: KeyRound },
+        { id: 'integrations', label: 'Integrations', desc: 'TMDB & Trakt scrobbling', icon: Sparkles },
+      ],
+    },
+    {
+      items: [{ id: 'about', label: 'Data & About', desc: 'Backup, export & version', icon: Info }],
+    },
   ];
 
   return (
     <div className={`nuvio-page ${appearance.navLayout === 'TopBar' ? 'with-topbar' : ''}`}>
-      <h1 style={{ margin: '0 0 24px', fontSize: 28, fontWeight: 700, letterSpacing: '-0.02em' }}>Settings</h1>
+      <h1 className="nuvio-page-title" style={{ marginBottom: 24 }}>Settings</h1>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(210px, 250px) 1fr', gap: 24, alignItems: 'start' }}>
-        {/* Left Category Pane */}
-        <div className="nuvio-card" style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 4 }}>
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = section === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => selectSection(item.id)}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 10,
-                  padding: '11px 14px',
-                  borderRadius: 12,
-                  fontSize: 14,
-                  fontWeight: 600,
-                  textAlign: 'left',
-                  background: active ? 'color-mix(in srgb, var(--accent) 18%, transparent)' : 'transparent',
-                  color: active ? 'var(--accent)' : 'var(--text-secondary)',
-                }}
-              >
-                <Icon size={17} />
-                {item.label}
-              </button>
-            );
-          })}
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(260px, 330px) 1fr', gap: 24, alignItems: 'start' }}>
+        {/* Left SettingsRootPage Grouped Cards */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {groups.map((group, gIdx) => (
+            <div key={gIdx} className="nuvio-card" style={{ overflow: 'hidden' }}>
+              {group.items.map((item, iIdx) => {
+                const Icon = item.icon;
+                const active = item.id ? section === item.id : false;
+                return (
+                  <Fragment key={item.label}>
+                    {iIdx > 0 && (
+                      <div style={{ height: '0.5px', background: 'var(--border)', marginLeft: 56 }} />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => (item.onClick ? item.onClick() : item.id && selectSection(item.id))}
+                      style={{
+                        width: '100%',
+                        padding: '14px 16px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 14,
+                        textAlign: 'left',
+                        background: active ? 'color-mix(in srgb, var(--accent) 14%, transparent)' : 'transparent',
+                        transition: 'background-color 150ms ease',
+                      }}
+                    >
+                      <span
+                        style={{
+                          width: 30,
+                          height: 30,
+                          borderRadius: 10,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          color: active ? 'var(--accent)' : 'var(--text-secondary)',
+                          flexShrink: 0,
+                        }}
+                      >
+                        <Icon size={18} />
+                      </span>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontSize: 14.5, fontWeight: 600, color: active ? 'var(--accent)' : 'var(--text-primary)' }}>
+                          {item.label}
+                        </div>
+                        <div style={{ fontSize: 12, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {item.desc}
+                        </div>
+                      </div>
+                      <ChevronRight size={15} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+                    </button>
+                  </Fragment>
+                );
+              })}
+            </div>
+          ))}
         </div>
 
         {/* Right Detail Pane */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 18, minWidth: 0 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
           {section === 'account' && (
             <>
               <div className="nuvio-card" style={{ padding: 22 }}>
@@ -277,6 +372,66 @@ export function SettingsPage() {
             </>
           )}
 
+          {section === 'party' && (
+            <div className="nuvio-card" style={{ padding: 22, display: 'flex', flexDirection: 'column', gap: 16 }}>
+              <div style={{ fontSize: 17, fontWeight: 700 }}>Watch Party</div>
+              {activeParty ? (
+                <>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div>
+                      <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>ACTIVE CODE</div>
+                      <div style={{ fontSize: 28, fontWeight: 700, color: 'var(--accent)' }}>{activeParty.code}</div>
+                    </div>
+                    <button
+                      type="button"
+                      className="nuvio-btn nuvio-btn-glass"
+                      style={{ color: 'var(--error)' }}
+                      onClick={async () => {
+                        const isHost = activeParty.host_member_id === activeParty.member_id;
+                        if (isHost) await endWatchParty(activeParty.id).catch(() => undefined);
+                        else await leaveWatchParty(activeParty.id).catch(() => undefined);
+                        setActiveParty(null);
+                      }}
+                    >
+                      Leave / End
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!user) {
+                      showToast('Sign in to join a Watch Party', 'info');
+                      return;
+                    }
+                    try {
+                      const p = await joinWatchParty(partyCodeInput, activeProfile.name, activeProfile.profileIndex);
+                      setActiveParty(p);
+                      showToast(`Joined Watch Party ${p.code}`, 'success');
+                      if (p.media?.content_id) {
+                        navigate(`/details/${encodeURIComponent(p.media.content_type)}/${encodeURIComponent(p.media.content_id)}`);
+                      }
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : 'Failed to join party', 'error');
+                    }
+                  }}
+                  style={{ display: 'flex', gap: 10 }}
+                >
+                  <input
+                    className="nuvio-input"
+                    placeholder="Enter 6-character Watch Party code"
+                    value={partyCodeInput}
+                    onChange={(e) => setPartyCodeInput(e.target.value)}
+                  />
+                  <button type="submit" className="nuvio-btn nuvio-btn-primary" disabled={!partyCodeInput.trim()}>
+                    Join
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
+
           {section === 'appearance' && (
             <>
               <div className="nuvio-card" style={{ padding: 22 }}>
@@ -296,7 +451,7 @@ export function SettingsPage() {
                           alignItems: 'center',
                           gap: 10,
                           background: selected ? 'rgba(255,255,255,0.09)' : 'rgba(255,255,255,0.03)',
-                          border: selected ? '1.5px solid var(--accent)' : '1px solid var(--border)',
+                          border: selected ? '1.5px solid var(--accent)' : '0.5px solid var(--border)',
                         }}
                       >
                         <span
@@ -351,7 +506,7 @@ export function SettingsPage() {
                   <div>
                     <div style={{ fontSize: 15, fontWeight: 600 }}>Desktop Navigation Layout</div>
                     <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                      Switch between NuvioDesktop Left Sidebar and Floating Glass Top Bar
+                      Switch between NuvioDesktop Left Sidebar and Floating Top Bar
                     </div>
                   </div>
                   <div style={{ display: 'flex', gap: 8 }}>
@@ -406,6 +561,201 @@ export function SettingsPage() {
                 </div>
               </div>
             </>
+          )}
+
+          {section === 'addons' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!addonUrl.trim()) return;
+                  setBusyAddon(true);
+                  try {
+                    await installAddon(addonUrl);
+                    setAddonUrl('');
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : 'Failed to install addon', 'error');
+                  } finally {
+                    setBusyAddon(false);
+                  }
+                }}
+                className="nuvio-card"
+                style={{ padding: 18, display: 'flex', gap: 10, flexWrap: 'wrap' }}
+              >
+                <input
+                  className="nuvio-input"
+                  style={{ flex: 1, minWidth: 220 }}
+                  placeholder="Paste addon manifest URL (https://... or stremio://...)"
+                  value={addonUrl}
+                  onChange={(e) => setAddonUrl(e.target.value)}
+                />
+                <button type="submit" className="nuvio-btn nuvio-btn-primary" disabled={busyAddon || !addonUrl.trim()}>
+                  <Plus size={16} /> Install
+                </button>
+              </form>
+
+              <div className="nuvio-card" style={{ overflow: 'hidden' }}>
+                {addons.map((addon, idx) => {
+                  const name = addon.userSetName || addon.manifest?.name || addon.manifestUrl;
+                  return (
+                    <Fragment key={addon.manifestUrl}>
+                      {idx > 0 && <div style={{ height: '0.5px', background: 'var(--border)' }} />}
+                      <div
+                        style={{
+                          padding: 16,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 12,
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <div style={{ flex: 1, minWidth: 200 }}>
+                          <div style={{ fontSize: 15, fontWeight: 700 }}>{name}</div>
+                          <div style={{ fontSize: 12, color: addon.errorMessage ? 'var(--error)' : 'var(--text-muted)', marginTop: 2 }}>
+                            {addon.errorMessage || addon.manifest?.description || addon.manifestUrl}
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <button type="button" className="nuvio-btn nuvio-btn-glass" style={{ width: 32, height: 32, padding: 0 }} disabled={idx === 0} onClick={() => moveAddon(idx, -1)}>
+                            <ArrowUp size={14} />
+                          </button>
+                          <button type="button" className="nuvio-btn nuvio-btn-glass" style={{ width: 32, height: 32, padding: 0 }} disabled={idx === addons.length - 1} onClick={() => moveAddon(idx, 1)}>
+                            <ArrowDown size={14} />
+                          </button>
+                          <button type="button" className="nuvio-btn nuvio-btn-glass" style={{ width: 32, height: 32, padding: 0 }} onClick={() => void refreshAddon(addon.manifestUrl)}>
+                            <RefreshCw size={14} />
+                          </button>
+                          {addon.manifest?.behaviorHints?.configurable && (
+                            <a href={addon.manifestUrl.replace(/\/manifest\.json.*/, '/configure')} target="_blank" rel="noreferrer" className="nuvio-btn nuvio-btn-glass" style={{ width: 32, height: 32, padding: 0 }}>
+                              <ExternalLink size={14} />
+                            </a>
+                          )}
+                          <button type="button" className={`nuvio-pill ${addon.enabled ? 'active' : ''}`} onClick={() => toggleAddon(addon.manifestUrl, !addon.enabled)}>
+                            {addon.enabled ? 'On' : 'Off'}
+                          </button>
+                          <button type="button" className="nuvio-btn nuvio-btn-glass" style={{ width: 32, height: 32, padding: 0, color: 'var(--error)' }} onClick={() => removeAddon(addon.manifestUrl)}>
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      </div>
+                    </Fragment>
+                  );
+                })}
+              </div>
+
+              <div className="nuvio-card" style={{ padding: 18 }}>
+                <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 12 }}>Recommended Addons</div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', gap: 12 }}>
+                  {RECOMMENDED_ADDONS.map((rec) => {
+                    const installed = addons.some((a) => a.manifestUrl === rec.url);
+                    return (
+                      <div key={rec.url} style={{ padding: 14, borderRadius: 16, background: 'rgba(255,255,255,0.04)', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 10 }}>
+                        <div>
+                          <div style={{ fontSize: 14, fontWeight: 700 }}>{rec.name}</div>
+                          <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>{rec.description}</div>
+                        </div>
+                        <button
+                          type="button"
+                          className={`nuvio-btn ${installed ? 'nuvio-btn-glass' : 'nuvio-btn-primary'}`}
+                          style={{ height: 34 }}
+                          disabled={installed || busyAddon}
+                          onClick={async () => {
+                            setBusyAddon(true);
+                            try {
+                              await installAddon(rec.url);
+                            } finally {
+                              setBusyAddon(false);
+                            }
+                          }}
+                        >
+                          {installed ? 'Installed' : 'Install'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {section === 'plugins' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!pluginUrl.trim()) return;
+                  try {
+                    await installPluginRepo(pluginUrl);
+                    setPluginUrl('');
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : 'Failed to install plugin repo', 'error');
+                  }
+                }}
+                className="nuvio-card"
+                style={{ padding: 18, display: 'flex', gap: 10, flexWrap: 'wrap' }}
+              >
+                <input
+                  className="nuvio-input"
+                  style={{ flex: 1, minWidth: 220 }}
+                  placeholder="Paste Nuvio JS Plugin Repository manifest URL..."
+                  value={pluginUrl}
+                  onChange={(e) => setPluginUrl(e.target.value)}
+                />
+                <button type="submit" className="nuvio-btn nuvio-btn-primary" disabled={!pluginUrl.trim()}>
+                  <Plus size={16} /> Add Repo
+                </button>
+              </form>
+
+              {testOutput && (
+                <div className="nuvio-card" style={{ padding: 14, fontSize: 13, color: 'var(--accent)' }}>
+                  {testOutput}
+                </div>
+              )}
+
+              {plugins.map((repo) => (
+                <div key={repo.manifestUrl} className="nuvio-card" style={{ padding: 18 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                    <div style={{ fontSize: 16, fontWeight: 700 }}>{repo.name}</div>
+                    <button type="button" className="nuvio-btn nuvio-btn-glass" style={{ color: 'var(--error)' }} onClick={() => removePluginRepo(repo.manifestUrl)}>
+                      <Trash2 size={14} /> Remove
+                    </button>
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {repo.scrapers.map((sc) => (
+                      <div key={sc.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: 10, borderRadius: 12, background: 'rgba(255,255,255,0.04)' }}>
+                        <span style={{ fontSize: 14, fontWeight: 600 }}>{sc.name}</span>
+                        <div style={{ display: 'flex', gap: 8 }}>
+                          <button
+                            type="button"
+                            className="nuvio-btn nuvio-btn-glass"
+                            style={{ height: 30 }}
+                            onClick={async () => {
+                              setTestOutput(`Testing ${sc.name}...`);
+                              try {
+                                const res = await executePluginScraper(repo, sc, '27205', 'movie');
+                                setTestOutput(`${sc.name}: returned ${res.length} stream(s).`);
+                              } catch (err) {
+                                setTestOutput(`${sc.name} error: ${err instanceof Error ? err.message : String(err)}`);
+                              }
+                            }}
+                          >
+                            <FlaskConical size={13} /> Test
+                          </button>
+                          <button
+                            type="button"
+                            className={`nuvio-pill ${sc.enabled ? 'active' : ''}`}
+                            onClick={() => togglePluginScraper(repo.manifestUrl, sc.id, !sc.enabled)}
+                          >
+                            {sc.enabled ? 'On' : 'Off'}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
           )}
 
           {section === 'catalogs' && (
@@ -619,7 +969,7 @@ export function SettingsPage() {
                 <div>
                   <div style={{ fontSize: 16, fontWeight: 700 }}>Nuvio Web v1.1.41</div>
                   <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                    Browser Edition inspired by NuvioDesktop · GNU GPLv3
+                    Browser Edition · NuvioDesktop Parity · GNU GPLv3
                   </div>
                 </div>
               </div>
@@ -640,13 +990,6 @@ export function SettingsPage() {
                     }}
                   />
                 </label>
-                <button
-                  type="button"
-                  className="nuvio-btn nuvio-btn-glass"
-                  onClick={() => navigate('/addons')}
-                >
-                  Manage Addons
-                </button>
               </div>
             </div>
           )}
