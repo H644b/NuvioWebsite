@@ -1300,12 +1300,21 @@ export function SettingsPage() {
                   <div>
                     <div style={{ fontSize: 16, fontWeight: 700 }}>Nuvio Web v1.1.41</div>
                     <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                      Browser Edition · NuvioDesktop Parity · GNU GPLv3
+                      Browser Edition · NuvioDesktop Parity · MIT License
                     </div>
                   </div>
                 </div>
 
                 <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                  <a
+                    href="https://github.com/H644b/NuvioWebsite"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="nuvio-btn nuvio-btn-glass"
+                    style={{ textDecoration: 'none' }}
+                  >
+                    GitHub Repository
+                  </a>
                   <button type="button" className="nuvio-btn nuvio-btn-glass" onClick={handleExportBackup}>
                     <Download size={15} /> Export Settings Backup
                   </button>

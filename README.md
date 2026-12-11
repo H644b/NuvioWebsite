@@ -1,6 +1,17 @@
 # Nuvio Web
 
+[![Live Instance](https://img.shields.io/badge/Live%20Instance-nuvio.timsfun.com-16a34a?style=for-the-badge)](https://nuvio.timsfun.com)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
+
 A web client for **Nuvio** built with React, Vite, TypeScript, and Cloudflare Workers. Designed for visual and structural parity with Nuvio Desktop, with Stremio addon support, cloud profile sync, Watch Party, multi-audio track switching, and an on-the-fly **MKV → Apple Safari HLS (fMP4) translator**.
+
+## Publicly Hosted Instance
+
+Try Nuvio Web directly in your browser without self-hosting:
+
+- **Live Site**: [https://nuvio.timsfun.com](https://nuvio.timsfun.com)
+
+> Want to run your own private instance on Cloudflare Workers? Follow the [Deployment](#deployment-cloudflare-workers) steps below.
 
 ## Features
 
