@@ -43,9 +43,28 @@ export interface NuvioProfile {
   avatarColorHex: string;
   avatarId?: string | null;
   avatarUrl?: string | null;
+  profileBackgroundId?: string | null;
+  profileBackgroundUrl?: string | null;
   usesPrimaryAddons: boolean;
   usesPrimaryPlugins: boolean;
   pinEnabled: boolean;
+}
+
+export interface AvatarCatalogItem {
+  id: string;
+  displayName: string;
+  storagePath: string;
+  category: string;
+  sortOrder: number;
+  bgColor?: string | null;
+  imageUrl?: string;
+  memberOnly?: boolean;
+}
+
+export interface PinVerifyResult {
+  unlocked: boolean;
+  retryAfterSeconds: number;
+  message?: string;
 }
 
 export interface AddonCatalogDef {
@@ -99,6 +118,8 @@ export interface MetaPreview {
   releaseInfo?: string;
   year?: string | number;
   imdbRating?: string | number;
+  ageRating?: string;
+  certification?: string;
   genres?: string[];
   runtime?: string;
   addonBaseUrl?: string;
@@ -220,7 +241,30 @@ export interface WatchProgressEntry {
   title?: string;
   poster?: string;
   background?: string;
+  logo?: string;
   episodeTitle?: string;
+  episodeThumbnail?: string;
+  imdbId?: string;
+}
+
+export interface EnrichedMetaRecord {
+  key: string;
+  id: string;
+  type: ContentType;
+  title: string;
+  poster?: string;
+  background?: string;
+  logo?: string;
+  imdbId?: string;
+  releaseInfo?: string;
+  videos?: Array<{
+    id: string;
+    season?: number;
+    episode?: number;
+    title?: string;
+    thumbnail?: string;
+  }>;
+  updatedAt: number;
 }
 
 export interface WatchedItem {
@@ -272,12 +316,22 @@ export interface PluginRepo {
 
 export interface HomeCatalogPref {
   key: string;
+  addonId?: string;
   addonUrl: string;
   catalogId: string;
   type: string;
   title: string;
   customTitle?: string;
   visible: boolean;
+  order?: number;
+  isCollection?: boolean;
+  collectionId?: string;
+}
+
+export interface HomeCatalogSyncResult {
+  showCatalogType: boolean;
+  hideUnreleasedContent: boolean;
+  items: HomeCatalogPref[];
 }
 
 export interface DebridSettings {

@@ -1,70 +1,154 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Clock, Search as SearchIcon, Trash2, User, X } from 'lucide-react';
+import { Clock, Maximize2, Minimize2, Search as SearchIcon, Trash2, User, X } from 'lucide-react';
 import { PosterCard } from '../components/home/PosterCard';
 import { useNuvio } from '../context/NuvioContext';
 import { addonSupportsResource, fetchAddonCatalog } from '../lib/addons';
 import { searchTmdbPeople, type TmdbPerson } from '../lib/tmdb';
-import type { MetaPreview } from '../types/nuvio';
+import type { ManagedAddon, MetaPreview } from '../types/nuvio';
 
-const DISCOVER_GENRES = [
-  'All',
+const FALLBACK_GENRES = [
   'Action',
   'Adventure',
   'Animation',
   'Comedy',
   'Crime',
+  'Documentary',
   'Drama',
+  'Family',
   'Fantasy',
+  'History',
   'Horror',
+  'Music',
+  'Mystery',
+  'Romance',
   'Sci-Fi',
   'Thriller',
+  'War',
+  'Western',
 ];
+
+function formatTypeName(t: string): string {
+  const low = t.toLowerCase();
+  if (low === 'movie') return 'Movies';
+  if (low === 'series') return 'Series';
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+interface DiscoverCatalogOption {
+  key: string;
+  addon: ManagedAddon;
+  addonName: string;
+  type: string;
+  catalogId: string;
+  catalogName: string;
+  genres: string[];
+}
 
 export function SearchPage() {
   const navigate = useNavigate();
   const { addons, appearance, integrationSettings, searchHistory, addSearchHistory, clearSearchHistory } = useNuvio();
   const [query, setQuery] = useState('');
   const [filterType, setFilterType] = useState<'all' | 'movie' | 'series' | 'people'>('all');
-  const [discoverType, setDiscoverType] = useState<'movie' | 'series'>('movie');
-  const [discoverGenre, setDiscoverGenre] = useState<string>('All');
+  const [discoverType, setDiscoverType] = useState<string>('movie');
+  const [selectedCatalogKey, setSelectedCatalogKey] = useState<string>('');
+  const [discoverGenre, setDiscoverGenre] = useState<string>('All Genres');
   const [discoverItems, setDiscoverItems] = useState<MetaPreview[]>([]);
   const [discoverLoading, setDiscoverLoading] = useState(false);
 
   const [results, setResults] = useState<MetaPreview[]>([]);
   const [people, setPeople] = useState<TmdbPerson[]>([]);
   const [loading, setLoading] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     inputRef.current?.focus();
+    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFs);
+    return () => document.removeEventListener('fullscreenchange', onFs);
   }, []);
 
-  // Load Discover Grid when query is empty (matching SearchScreen.kt)
+  const toggleFullscreen = async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+    } catch {
+      // Ignore
+    }
+  };
+
+  const discoverCatalogs = useMemo<DiscoverCatalogOption[]>(() => {
+    const out: DiscoverCatalogOption[] = [];
+    for (const addon of addons) {
+      if (!addon.enabled || !addon.manifest) continue;
+      if (!addonSupportsResource(addon.manifest, 'catalog')) continue;
+      const addonName = addon.userSetName || addon.manifest.name;
+      for (const cat of addon.manifest.catalogs || []) {
+        if (cat.extra?.some((e) => e.isRequired)) continue;
+        const genreExtra = cat.extra?.find((e) => e.name === 'genre');
+        out.push({
+          key: `${addon.manifestUrl}::${cat.type}::${cat.id}`,
+          addon,
+          addonName,
+          type: cat.type,
+          catalogId: cat.id,
+          catalogName: cat.name || cat.id,
+          genres: genreExtra?.options?.length ? genreExtra.options : FALLBACK_GENRES,
+        });
+      }
+    }
+    return out;
+  }, [addons]);
+
+  const availableTypes = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of discoverCatalogs) set.add(c.type);
+    const arr = Array.from(set);
+    return arr.length > 0 ? arr : ['movie', 'series'];
+  }, [discoverCatalogs]);
+
   useEffect(() => {
-    if (query.trim().length > 0) return;
-    const catalogAddon = addons.find(
-      (a) =>
-        a.enabled &&
-        a.manifest &&
-        addonSupportsResource(a.manifest, 'catalog') &&
-        a.manifest.catalogs?.some((c) => c.type === discoverType && !c.extra?.some((e) => e.isRequired)),
-    );
-    const catalog = catalogAddon?.manifest?.catalogs?.find(
-      (c) => c.type === discoverType && !c.extra?.some((e) => e.isRequired),
-    );
-    if (!catalogAddon || !catalog) {
-      setDiscoverItems([]);
+    if (!availableTypes.includes(discoverType)) {
+      setDiscoverType(availableTypes[0] || 'movie');
+    }
+  }, [availableTypes, discoverType]);
+
+  const catalogsForType = useMemo(
+    () => discoverCatalogs.filter((c) => c.type === discoverType),
+    [discoverCatalogs, discoverType],
+  );
+
+  useEffect(() => {
+    if (catalogsForType.length === 0) {
+      setSelectedCatalogKey('');
+      return;
+    }
+    if (!catalogsForType.some((c) => c.key === selectedCatalogKey)) {
+      setSelectedCatalogKey(catalogsForType[0].key);
+      setDiscoverGenre('All Genres');
+    }
+  }, [catalogsForType, selectedCatalogKey]);
+
+  const activeCatalog = useMemo(
+    () => catalogsForType.find((c) => c.key === selectedCatalogKey) || catalogsForType[0],
+    [catalogsForType, selectedCatalogKey],
+  );
+
+  // Load Discover Grid
+  useEffect(() => {
+    if (query.trim().length > 0 || !activeCatalog) {
+      if (!activeCatalog) setDiscoverItems([]);
       return;
     }
 
     let cancelled = false;
     setDiscoverLoading(true);
     fetchAddonCatalog(
-      catalogAddon,
-      discoverType,
-      catalog.id,
-      discoverGenre !== 'All' ? { genre: discoverGenre } : undefined,
+      activeCatalog.addon,
+      activeCatalog.type,
+      activeCatalog.catalogId,
+      discoverGenre !== 'All Genres' ? { genre: discoverGenre } : undefined,
     )
       .then((res) => {
         if (!cancelled) setDiscoverItems(res);
@@ -76,8 +160,9 @@ export function SearchPage() {
     return () => {
       cancelled = true;
     };
-  }, [query, addons, discoverType, discoverGenre]);
+  }, [query, activeCatalog, discoverGenre]);
 
+  // Search query with cross-addon deduplication
   useEffect(() => {
     const trimmed = query.trim();
     if (trimmed.length < 2) {
@@ -91,7 +176,7 @@ export function SearchPage() {
       setLoading(true);
       addSearchHistory(trimmed);
       try {
-        const searchableCatalogs: Array<{ addon: (typeof addons)[number]; type: string; catalogId: string }> = [];
+        const searchableCatalogs: Array<{ addon: ManagedAddon; type: string; catalogId: string }> = [];
         for (const addon of addons) {
           if (!addon.enabled || !addon.manifest) continue;
           if (!addonSupportsResource(addon.manifest, 'catalog')) continue;
@@ -109,14 +194,17 @@ export function SearchPage() {
           searchTmdbPeople(trimmed, integrationSettings.tmdbApiKey),
         ]);
 
-        const seen = new Set<string>();
+        const seenIds = new Set<string>();
+        const seenTitles = new Set<string>();
         const merged: MetaPreview[] = [];
         for (const r of catResults) {
           if (r.status === 'fulfilled') {
             for (const item of r.value) {
-              const key = `${item.type}:${item.id}`;
-              if (!seen.has(key)) {
-                seen.add(key);
+              const idKey = `${item.type}:${item.id}`;
+              const normTitle = `${item.type}:${item.name.trim().toLowerCase()}:${item.year || ''}`;
+              if (!seenIds.has(idKey) && !seenTitles.has(normTitle)) {
+                seenIds.add(idKey);
+                seenTitles.add(normTitle);
                 merged.push(item);
               }
             }
@@ -137,43 +225,66 @@ export function SearchPage() {
 
   return (
     <div className={`nuvio-page ${appearance.navLayout === 'TopBar' ? 'with-topbar' : ''}`}>
-      <div style={{ marginBottom: 22 }}>
-        <h1 className="nuvio-page-title" style={{ marginBottom: 14 }}>
-          {isDiscoverMode ? 'Discover' : 'Search'}
-        </h1>
+      {/* Header matching desktop_search_clean.png */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
+        <h1 className="nuvio-page-title">Search</h1>
+        <button
+          type="button"
+          onClick={() => void toggleFullscreen()}
+          aria-label={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+          style={{
+            width: 38,
+            height: 38,
+            borderRadius: 999,
+            color: 'var(--text-secondary)',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          {isFullscreen ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
+        </button>
+      </div>
 
-        <div style={{ position: 'relative', maxWidth: 880 }}>
-          <SearchIcon size={18} style={{ position: 'absolute', left: 16, top: 15, color: 'var(--text-muted)' }} />
-          <input
-            ref={inputRef}
-            className="nuvio-input"
-            style={{ height: 48, paddingLeft: 44, paddingRight: 44, fontSize: 15 }}
-            placeholder="Search movies, series, cast & crew..."
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          {query && (
-            <button
-              type="button"
-              onClick={() => setQuery('')}
-              aria-label="Clear search"
-              style={{ position: 'absolute', right: 14, top: 14, color: 'var(--text-muted)' }}
-            >
-              <X size={18} />
-            </button>
-          )}
-        </div>
+      {/* Full-width dark search box */}
+      <div style={{ position: 'relative', marginBottom: 24 }}>
+        <SearchIcon size={18} style={{ position: 'absolute', left: 16, top: 16, color: 'var(--text-muted)' }} />
+        <input
+          ref={inputRef}
+          className="nuvio-input"
+          style={{
+            height: 50,
+            paddingLeft: 44,
+            paddingRight: 44,
+            fontSize: 15,
+            borderRadius: 14,
+            background: '#171719',
+          }}
+          placeholder="Search movies, shows..."
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        {query && (
+          <button
+            type="button"
+            onClick={() => setQuery('')}
+            aria-label="Clear search"
+            style={{ position: 'absolute', right: 14, top: 15, color: 'var(--text-muted)' }}
+          >
+            <X size={18} />
+          </button>
+        )}
       </div>
 
       {isDiscoverMode ? (
         <>
           {searchHistory.length > 0 && (
-            <div style={{ marginBottom: 22 }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+            <div style={{ marginBottom: 20 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600, color: 'var(--text-muted)' }}>
                   <Clock size={13} /> Recent
                 </div>
-                <button type="button" className="nuvio-btn nuvio-btn-ghost" onClick={clearSearchHistory} style={{ height: 26, fontSize: 12 }}>
+                <button type="button" className="nuvio-btn nuvio-btn-ghost" onClick={clearSearchHistory} style={{ height: 24, fontSize: 12 }}>
                   <Trash2 size={12} /> Clear
                 </button>
               </div>
@@ -187,50 +298,104 @@ export function SearchPage() {
             </div>
           )}
 
-          {/* Discover Filters matching SearchScreen.kt */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 20 }}>
-            <button
-              type="button"
-              className={`nuvio-pill ${discoverType === 'movie' ? 'active' : ''}`}
-              onClick={() => setDiscoverType('movie')}
+          {/* Discover Heading + 3 Dropdown Selectors (Type, Catalog, Genre) matching desktop_search_clean.png */}
+          <h2 style={{ margin: '0 0 12px', fontSize: 24, fontWeight: 700, color: 'var(--text-primary)' }}>
+            Discover
+          </h2>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 14 }}>
+            <select
+              className="nuvio-input"
+              aria-label="Media type"
+              value={discoverType}
+              onChange={(e) => setDiscoverType(e.target.value)}
+              style={{
+                width: 'auto',
+                minWidth: 112,
+                height: 36,
+                padding: '0 14px',
+                borderRadius: 12,
+                fontSize: 13.5,
+                fontWeight: 600,
+                background: '#171719',
+              }}
             >
-              Movies
-            </button>
-            <button
-              type="button"
-              className={`nuvio-pill ${discoverType === 'series' ? 'active' : ''}`}
-              onClick={() => setDiscoverType('series')}
-            >
-              Series
-            </button>
-            <span style={{ width: 1, height: 18, background: 'var(--border)', margin: '0 4px' }} />
-            <div className="no-scrollbar" style={{ display: 'flex', gap: 8, overflowX: 'auto', flex: 1 }}>
-              {DISCOVER_GENRES.map((g) => (
-                <button
-                  key={g}
-                  type="button"
-                  className={`nuvio-pill ${discoverGenre === g ? 'active' : ''}`}
-                  onClick={() => setDiscoverGenre(g)}
-                >
-                  {g}
-                </button>
+              {availableTypes.map((t) => (
+                <option key={t} value={t}>
+                  {formatTypeName(t)}
+                </option>
               ))}
-            </div>
+            </select>
+
+            {catalogsForType.length > 0 && (
+              <select
+                className="nuvio-input"
+                aria-label="Catalog"
+                value={activeCatalog?.key || ''}
+                onChange={(e) => setSelectedCatalogKey(e.target.value)}
+                style={{
+                  width: 'auto',
+                  minWidth: 150,
+                  height: 36,
+                  padding: '0 14px',
+                  borderRadius: 12,
+                  fontSize: 13.5,
+                  fontWeight: 600,
+                  background: '#171719',
+                }}
+              >
+                {catalogsForType.map((c) => (
+                  <option key={c.key} value={c.key}>
+                    {c.catalogName}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <select
+              className="nuvio-input"
+              aria-label="Genre"
+              value={discoverGenre}
+              onChange={(e) => setDiscoverGenre(e.target.value)}
+              style={{
+                width: 'auto',
+                minWidth: 124,
+                height: 36,
+                padding: '0 14px',
+                borderRadius: 12,
+                fontSize: 13.5,
+                fontWeight: 600,
+                background: '#171719',
+              }}
+            >
+              <option value="All Genres">All Genres</option>
+              {(activeCatalog?.genres || FALLBACK_GENRES).map((g) => (
+                <option key={g} value={g}>
+                  {g}
+                </option>
+              ))}
+            </select>
           </div>
 
+          {activeCatalog && (
+            <div style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 14 }}>
+              {`${activeCatalog.addonName} • ${formatTypeName(activeCatalog.type)}`}
+            </div>
+          )}
+
           {discoverLoading ? (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(158px, 1fr))', gap: 18 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 18 }}>
               {Array.from({ length: 18 }).map((_, i) => (
                 <div key={i}>
-                  <div className="nuvio-skeleton" style={{ aspectRatio: '2/3', borderRadius: 12 }} />
+                  <div className="nuvio-skeleton" style={{ aspectRatio: '0.675', borderRadius: 12 }} />
                   <div className="nuvio-skeleton" style={{ height: 13, width: '75%', marginTop: 8 }} />
                 </div>
               ))}
             </div>
           ) : (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(158px, 1fr))', gap: 18 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 18 }}>
               {discoverItems.map((item) => (
-                <PosterCard key={`${item.type}:${item.id}`} item={item} width={158} />
+                <PosterCard key={`${item.type}:${item.id}`} item={item} width={180} />
               ))}
             </div>
           )}
@@ -251,10 +416,10 @@ export function SearchPage() {
           </div>
 
           {loading ? (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(158px, 1fr))', gap: 18 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 18 }}>
               {Array.from({ length: 12 }).map((_, i) => (
                 <div key={i}>
-                  <div className="nuvio-skeleton" style={{ aspectRatio: '2/3', borderRadius: 12 }} />
+                  <div className="nuvio-skeleton" style={{ aspectRatio: '0.675', borderRadius: 12 }} />
                   <div className="nuvio-skeleton" style={{ height: 13, width: '75%', marginTop: 8 }} />
                 </div>
               ))}
@@ -266,9 +431,9 @@ export function SearchPage() {
                   <div style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 14 }}>
                     {filteredItems.length} title{filteredItems.length === 1 ? '' : 's'} found
                   </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(158px, 1fr))', gap: 18 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 18 }}>
                     {filteredItems.map((item) => (
-                      <PosterCard key={`${item.type}:${item.id}`} item={item} width={158} />
+                      <PosterCard key={`${item.type}:${item.id}`} item={item} width={180} />
                     ))}
                   </div>
                 </div>
@@ -326,7 +491,7 @@ export function SearchPage() {
 
               {filteredItems.length === 0 && people.length === 0 && (
                 <div style={{ textAlign: 'center', padding: '56px 16px', color: 'var(--text-muted)' }}>
-                  No results found for "{query.trim()}".
+                  No results found for &quot;{query.trim()}&quot;.
                 </div>
               )}
             </>

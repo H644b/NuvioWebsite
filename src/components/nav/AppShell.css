@@ -22,6 +22,7 @@
 .nuvio-sidebar:hover,
 .nuvio-sidebar.expanded {
   width: var(--sidebar-expanded);
+  box-shadow: 12px 0 36px rgba(0, 0, 0, 0.55);
 }
 
 .nuvio-sidebar-profile-wrap {
@@ -165,12 +166,6 @@
   flex: 1;
   min-width: 0;
   margin-left: var(--sidebar-width);
-  transition: margin-left 200ms cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-.nuvio-shell:has(.nuvio-sidebar:hover) .nuvio-main:not(.topbar-mode),
-.nuvio-shell:has(.nuvio-sidebar.expanded) .nuvio-main:not(.topbar-mode) {
-  margin-left: var(--sidebar-expanded);
 }
 
 .nuvio-main.topbar-mode {

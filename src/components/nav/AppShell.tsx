@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
-import { Plus, Users } from 'lucide-react';
+import { Lock, Plus, Users } from 'lucide-react';
 import { useNuvio } from '../../context/NuvioContext';
 import {
   NuvioHomeIcon,
@@ -8,6 +8,7 @@ import {
   NuvioSearchIcon,
   NuvioSettingsIcon,
 } from '../icons/NuvioIcons';
+import { ProfileAvatar } from '../ProfileAvatar';
 import { ProfileGateModal } from '../ProfileGateModal';
 import './AppShell.css';
 
@@ -23,9 +24,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     appearance,
     activeProfile,
     profiles,
+    requestProfileSwitch,
     setShowProfileGate,
     showProfileGate,
-    switchProfile,
     toasts,
   } = useNuvio();
   const location = useLocation();
@@ -65,12 +66,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               title={`Profile: ${activeProfile.name}`}
             >
               <span className="nuvio-sidebar-slot">
-                <span
-                  className="nuvio-avatar"
-                  style={{ backgroundColor: activeProfile.avatarColorHex || '#1E88E5' }}
-                >
-                  {activeProfile.name.slice(0, 1).toUpperCase()}
-                </span>
+                <ProfileAvatar profile={activeProfile} size={32} ringWidth={2} />
               </span>
               <span className="nuvio-sidebar-label">{activeProfile.name}</span>
             </button>
@@ -84,21 +80,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     className={`nuvio-sidebar-stack-row ${p.profileIndex === activeProfile.profileIndex ? 'active' : ''}`}
                     onClick={() => {
                       setProfileStackOpen(false);
-                      void switchProfile(p.profileIndex);
+                      requestProfileSwitch(p);
                     }}
                   >
-                    <span
-                      className="nuvio-avatar"
-                      style={{
-                        width: 24,
-                        height: 24,
-                        fontSize: 11,
-                        backgroundColor: p.avatarColorHex || '#1E88E5',
-                      }}
-                    >
-                      {p.name.slice(0, 1).toUpperCase()}
+                    <ProfileAvatar profile={p} size={24} ringWidth={1.5} />
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', flex: 1, textAlign: 'left' }}>
+                      {p.name}
                     </span>
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{p.name}</span>
+                    {p.pinEnabled && <Lock size={12} style={{ opacity: 0.7, flexShrink: 0 }} />}
                   </button>
                 ))}
                 <button
@@ -159,17 +148,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               title={`Profile: ${activeProfile.name}`}
               style={{ padding: '0 8px' }}
             >
-              <span
-                className="nuvio-avatar"
-                style={{
-                  width: 26,
-                  height: 26,
-                  fontSize: 12,
-                  backgroundColor: activeProfile.avatarColorHex || '#1E88E5',
-                }}
-              >
-                {activeProfile.name.slice(0, 1).toUpperCase()}
-              </span>
+              <ProfileAvatar profile={activeProfile} size={26} ringWidth={1.5} />
               <span className="nuvio-topbar-label">{activeProfile.name}</span>
             </button>
           </nav>

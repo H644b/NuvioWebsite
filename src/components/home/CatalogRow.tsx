@@ -1,39 +1,26 @@
-import { useRef, useState } from 'react';
+import { useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 import type { MetaPreview } from '../../types/nuvio';
 import { PosterCard } from './PosterCard';
 
 export function CatalogRow({
   title,
-  subtitle,
   items,
   loading,
   seeAllTo,
 }: {
   title: string;
-  subtitle?: string;
   items: MetaPreview[];
   loading?: boolean;
   seeAllTo?: string;
 }) {
   const railRef = useRef<HTMLDivElement>(null);
-  const [hovered, setHovered] = useState(false);
-
-  const scrollBy = (dir: -1 | 1) => {
-    const el = railRef.current;
-    if (!el) return;
-    el.scrollBy({ left: dir * Math.max(420, el.clientWidth * 0.78), behavior: 'smooth' });
-  };
 
   if (!loading && items.length === 0) return null;
 
   return (
-    <section
-      style={{ marginBottom: 30, position: 'relative' }}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
-    >
+    <section style={{ marginBottom: 28, position: 'relative' }}>
       <div
         style={{
           display: 'flex',
@@ -44,63 +31,39 @@ export function CatalogRow({
           gap: 12,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'baseline', gap: 10 }}>
-          <h2 style={{ margin: 0, fontSize: 22, lineHeight: '26px', fontWeight: 700, letterSpacing: '-0.02em' }}>
-            {title}
-          </h2>
-          {subtitle && (
-            <span style={{ fontSize: 12, color: 'var(--text-muted)', textTransform: 'capitalize' }}>
-              {subtitle}
-            </span>
-          )}
-        </div>
+        <h2
+          style={{
+            margin: 0,
+            fontSize: 21,
+            lineHeight: '26px',
+            fontWeight: 700,
+            letterSpacing: '-0.02em',
+            color: 'var(--text-primary)',
+          }}
+        >
+          {title}
+        </h2>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <div
+        {seeAllTo && (
+          <Link
+            to={seeAllTo}
+            aria-label={`See all ${title}`}
+            title={`See all ${title}`}
             style={{
-              display: 'flex',
+              width: 32,
+              height: 32,
+              borderRadius: 999,
+              background: 'rgba(255, 255, 255, 0.08)',
+              color: 'var(--text-secondary)',
+              display: 'inline-flex',
               alignItems: 'center',
-              gap: 6,
-              opacity: hovered ? 1 : 0,
-              transition: 'opacity 160ms ease',
+              justifyContent: 'center',
+              transition: 'background-color 150ms ease, color 150ms ease',
             }}
           >
-            <button
-              type="button"
-              aria-label={`Scroll ${title} left`}
-              className="nuvio-btn nuvio-btn-glass"
-              style={{ width: 30, height: 30, padding: 0, borderRadius: 999 }}
-              onClick={() => scrollBy(-1)}
-            >
-              <ChevronLeft size={15} />
-            </button>
-            <button
-              type="button"
-              aria-label={`Scroll ${title} right`}
-              className="nuvio-btn nuvio-btn-glass"
-              style={{ width: 30, height: 30, padding: 0, borderRadius: 999 }}
-              onClick={() => scrollBy(1)}
-            >
-              <ChevronRight size={15} />
-            </button>
-          </div>
-
-          {seeAllTo && (
-            <Link
-              to={seeAllTo}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 2,
-                fontSize: 13,
-                fontWeight: 600,
-                color: 'var(--text-muted)',
-              }}
-            >
-              See All <ChevronRight size={14} />
-            </Link>
-          )}
-        </div>
+            <ChevronRight size={16} />
+          </Link>
+        )}
       </div>
 
       <div
@@ -108,15 +71,15 @@ export function CatalogRow({
         className="no-scrollbar"
         style={{
           display: 'flex',
-          gap: 14,
+          gap: 16,
           overflowX: 'auto',
           padding: '4px 44px 8px',
         }}
       >
         {loading && items.length === 0
           ? Array.from({ length: 8 }).map((_, i) => (
-              <div key={i} style={{ width: 158, flexShrink: 0 }}>
-                <div className="nuvio-skeleton" style={{ width: 158, height: 237, borderRadius: 12 }} />
+              <div key={i} style={{ width: 180, flexShrink: 0 }}>
+                <div className="nuvio-skeleton" style={{ width: 180, height: 266, borderRadius: 12 }} />
                 <div className="nuvio-skeleton" style={{ width: '78%', height: 13, marginTop: 8 }} />
               </div>
             ))

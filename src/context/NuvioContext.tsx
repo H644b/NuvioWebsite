@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import {
   DEFAULT_ADDON_URLS,
   fetchAddonManifest,
+  fetchMetaFromAddons,
   normalizeManifestUrl,
 } from '../lib/addons';
 import {
@@ -11,29 +12,44 @@ import {
 import { fetchPluginRepo } from '../lib/plugins';
 import { getSupabaseClient } from '../lib/supabase';
 import {
+  clearProfilePin,
+  decodeSyncBoolean,
+  decodeSyncString,
   deleteLibraryItemsFromServer,
+  deleteProfileFromServer,
   deleteWatchedItemsFromServer,
   deleteWatchProgressFromServer,
+  encodeSyncBoolean,
+  encodeSyncString,
   pullAddonsFromServer,
+  pullAvatarCatalog,
   pullHomeCatalogSettings,
   pullLibraryFromServer,
+  pullPluginsFromServer,
   pullProfilesFromServer,
   pullProfileSettingsBlob,
+  pullProviderCredentialsFromServer,
   pullWatchedItemsFromServer,
   pullWatchProgressFromServer,
   pushAddonsToServer,
   pushLibraryItemsToServer,
+  pushPluginsToServer,
   pushProfilesToServer,
   pushProfileSettingsBlob,
   pushWatchedItemsToServer,
   pushWatchProgressToServer,
+  resolveProfileAvatarUrl,
+  setProfilePin,
+  verifyProfilePin,
 } from '../lib/sync';
 import { applyThemeToDocument } from '../styles/themes';
 import type {
   ActiveParty,
   AppearanceSettings,
+  AvatarCatalogItem,
   ContentType,
   DebridSettings,
+  EnrichedMetaRecord,
   HomeCatalogPref,
   IntegrationSettings,
   LibraryItem,
@@ -41,6 +57,7 @@ import type {
   MetaPreview,
   NuvioProfile,
   NuvioUser,
+  PinVerifyResult,
   PlayerSettings,
   PluginRepo,
   WatchedItem,
@@ -123,21 +140,35 @@ function writeJson(key: string, value: unknown): void {
   }
 }
 
+function unlockSessionKey(userId: string): string {
+  return `nuvio_unlocked_profile_${userId}`;
+}
+
+const ENRICHMENT_CACHE_KEY = 'nuvio_meta_enrichment_v1';
+const ENRICHMENT_TTL_MS = 1000 * 60 * 60 * 24 * 7;
+
 interface NuvioContextValue {
   authReady: boolean;
   user: NuvioUser | null;
   isGuest: boolean;
   needsAuthGate: boolean;
+  needsProfileSelection: boolean;
+  profileUnlocked: boolean;
   profiles: NuvioProfile[];
+  avatarCatalog: AvatarCatalogItem[];
   activeProfile: NuvioProfile;
   showProfileGate: boolean;
   setShowProfileGate: (open: boolean) => void;
+  pinPromptProfile: NuvioProfile | null;
+  setPinPromptProfile: (profile: NuvioProfile | null) => void;
+  getProfileAvatarUrl: (profile: NuvioProfile) => string | null;
   addons: ManagedAddon[];
   plugins: PluginRepo[];
   library: LibraryItem[];
   watchProgress: WatchProgressEntry[];
   watchedItems: WatchedItem[];
   catalogPrefs: HomeCatalogPref[];
+  showCatalogType: boolean;
   appearance: AppearanceSettings;
   playerSettings: PlayerSettings;
   debridSettings: DebridSettings;
@@ -152,8 +183,13 @@ interface NuvioContextValue {
   enterGuestMode: () => void;
   handleAuthenticated: (user: NuvioUser) => Promise<void>;
   signOut: () => Promise<void>;
-  switchProfile: (profileIndex: number) => Promise<void>;
-  createLocalOrRemoteProfile: (name: string, colorHex: string) => Promise<void>;
+  selectUnlockedProfile: (profileIndex: number) => Promise<void>;
+  verifyAndSelectProfile: (profileIndex: number, pin: string) => Promise<PinVerifyResult>;
+  requestProfileSwitch: (profile: NuvioProfile) => void;
+  createLocalOrRemoteProfile: (name: string, colorHex: string, avatar?: AvatarCatalogItem | null) => Promise<void>;
+  deleteLocalOrRemoteProfile: (profileIndex: number) => Promise<void>;
+  updateProfilePinSetting: (profileIndex: number, pin: string | null, currentPin?: string) => Promise<PinVerifyResult>;
+  refreshProfiles: () => Promise<void>;
   syncNow: () => Promise<void>;
   installAddon: (url: string) => Promise<void>;
   removeAddon: (manifestUrl: string) => void;
@@ -169,6 +205,7 @@ interface NuvioContextValue {
   removeProgress: (progressKey: string) => void;
   toggleWatched: (item: WatchedItem) => void;
   isWatched: (id: string, season?: number, episode?: number) => boolean;
+  getEnrichedMeta: (type: ContentType, id: string) => EnrichedMetaRecord | undefined;
   updateAppearance: (patch: Partial<AppearanceSettings>) => void;
   updatePlayerSettings: (patch: Partial<PlayerSettings>) => void;
   updateDebridSettings: (patch: Partial<DebridSettings>) => void;
@@ -187,10 +224,20 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
   const [profiles, setProfiles] = useState<NuvioProfile[]>(() =>
     readJson('nuvio_profiles_v1', GUEST_PROFILES),
   );
+  const [avatarCatalog, setAvatarCatalog] = useState<AvatarCatalogItem[]>(() =>
+    readJson('nuvio_avatar_catalog_v1', []),
+  );
   const [activeProfileIndex, setActiveProfileIndex] = useState<number>(() =>
     Number(localStorage.getItem('nuvio_active_profile_idx') || '1'),
   );
+  const [profileUnlocked, setProfileUnlocked] = useState<boolean>(false);
   const [showProfileGate, setShowProfileGate] = useState(false);
+  const [pinPromptProfile, setPinPromptProfile] = useState<NuvioProfile | null>(null);
+
+  const activeProfile = useMemo(
+    () => profiles.find((p) => p.profileIndex === activeProfileIndex) || profiles[0] || GUEST_PROFILES[0],
+    [profiles, activeProfileIndex],
+  );
 
   const profileKey = useCallback(
     (base: string, pid = activeProfileIndex) => `nuvio_${user?.id || 'guest'}_p${pid}_${base}`,
@@ -200,10 +247,16 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
   const [addons, setAddons] = useState<ManagedAddon[]>([]);
   const [plugins, setPlugins] = useState<PluginRepo[]>([]);
   const [library, setLibrary] = useState<LibraryItem[]>([]);
-  const [watchProgress, setWatchProgress] = useState<WatchProgressEntry[]>([]);
+  const [rawWatchProgress, setRawWatchProgress] = useState<WatchProgressEntry[]>([]);
   const [watchedItems, setWatchedItems] = useState<WatchedItem[]>([]);
   const [catalogPrefs, setCatalogPrefs] = useState<HomeCatalogPref[]>([]);
+  const [showCatalogType, setShowCatalogType] = useState(true);
   const [searchHistory, setSearchHistory] = useState<string[]>([]);
+
+  const [enrichmentMap, setEnrichmentMap] = useState<Record<string, EnrichedMetaRecord>>(() =>
+    readJson<Record<string, EnrichedMetaRecord>>(ENRICHMENT_CACHE_KEY, {}),
+  );
+  const inFlightEnrichRef = useRef<Set<string>>(new Set());
 
   const [appearance, setAppearance] = useState<AppearanceSettings>(() =>
     readJson('nuvio_appearance_v1', DEFAULT_APPEARANCE),
@@ -233,11 +286,15 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
     }, 3600);
   }, []);
 
-  // Apply theme CSS variables whenever appearance changes
   useEffect(() => {
     applyThemeToDocument(appearance.theme, appearance.amoled, appearance.customAccentHex);
     writeJson('nuvio_appearance_v1', appearance);
   }, [appearance]);
+
+  const getProfileAvatarUrl = useCallback(
+    (profile: NuvioProfile) => resolveProfileAvatarUrl(profile, avatarCatalog),
+    [avatarCatalog],
+  );
 
   const hydrateAddonManifests = useCallback(async (list: ManagedAddon[]) => {
     const resolved = await Promise.all(
@@ -256,6 +313,28 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
       }),
     );
     setAddons(resolved);
+    return resolved;
+  }, []);
+
+  const hydratePluginRepos = useCallback(async (urls: Array<{ url: string; name?: string | null; enabled: boolean }>) => {
+    const settled = await Promise.all(
+      urls.map(async (row) => {
+        try {
+          const repo = await fetchPluginRepo(row.url);
+          return { ...repo, name: row.name || repo.name, enabled: row.enabled !== false };
+        } catch (err) {
+          return {
+            manifestUrl: row.url,
+            name: row.name || row.url.split('/').slice(-2, -1)[0] || 'Plugin Repo',
+            scrapers: [],
+            enabled: row.enabled !== false,
+            errorMessage: err instanceof Error ? err.message : 'Failed to load repo',
+          } satisfies PluginRepo;
+        }
+      }),
+    );
+    setPlugins(settled);
+    return settled;
   }, []);
 
   const loadLocalProfileData = useCallback(
@@ -274,7 +353,7 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
       setAddons(initialAddons);
       setPlugins(readJson<PluginRepo[]>(k('plugins'), []));
       setLibrary(readJson<LibraryItem[]>(k('library'), []));
-      setWatchProgress(readJson<WatchProgressEntry[]>(k('progress'), []));
+      setRawWatchProgress(readJson<WatchProgressEntry[]>(k('progress'), []));
       setWatchedItems(readJson<WatchedItem[]>(k('watched'), []));
       setCatalogPrefs(readJson<HomeCatalogPref[]>(k('catalog_prefs'), []));
       setSearchHistory(readJson<string[]>(k('search_history'), []));
@@ -284,19 +363,32 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
   );
 
   const syncProfileFromServer = useCallback(
-    async (uid: string, pid: number) => {
+    async (uid: string, pid: number, profileObj?: NuvioProfile) => {
       setSyncing(true);
       try {
+        const addonPid = profileObj?.usesPrimaryAddons ? 1 : pid;
+        const pluginPid = profileObj?.usesPrimaryPlugins ? 1 : pid;
         const k = (b: string) => `nuvio_${uid}_p${pid}_${b}`;
-        const [remoteAddons, remoteLib, remoteProg, remoteWatched, remoteCatalogs, remoteBlob] =
-          await Promise.allSettled([
-            pullAddonsFromServer(pid),
-            pullLibraryFromServer(pid),
-            pullWatchProgressFromServer(pid),
-            pullWatchedItemsFromServer(pid),
-            pullHomeCatalogSettings(pid),
-            pullProfileSettingsBlob(pid),
-          ]);
+
+        const [
+          remoteAddons,
+          remotePlugins,
+          remoteLib,
+          remoteProg,
+          remoteWatched,
+          remoteCatalogs,
+          remoteBlob,
+          remoteCreds,
+        ] = await Promise.allSettled([
+          pullAddonsFromServer(addonPid),
+          pullPluginsFromServer(pluginPid),
+          pullLibraryFromServer(pid),
+          pullWatchProgressFromServer(pid),
+          pullWatchedItemsFromServer(pid),
+          pullHomeCatalogSettings(pid),
+          pullProfileSettingsBlob(pid),
+          pullProviderCredentialsFromServer(pid),
+        ]);
 
         if (remoteAddons.status === 'fulfilled' && remoteAddons.value.length > 0) {
           const mapped: ManagedAddon[] = remoteAddons.value.map((r) => ({
@@ -306,11 +398,20 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
             isRefreshing: r.enabled !== false,
           }));
           writeJson(
-            k('addons'),
+            `nuvio_${uid}_p${addonPid}_addons`,
             mapped.map((a) => ({ url: a.manifestUrl, enabled: a.enabled, userSetName: a.userSetName })),
           );
           setAddons(mapped);
           void hydrateAddonManifests(mapped);
+        }
+
+        if (remotePlugins.status === 'fulfilled') {
+          if (remotePlugins.value.length > 0) {
+            const hydrated = await hydratePluginRepos(remotePlugins.value);
+            writeJson(`nuvio_${uid}_p${pluginPid}_plugins`, hydrated);
+          } else {
+            setPlugins([]);
+          }
         }
 
         if (remoteLib.status === 'fulfilled') {
@@ -320,7 +421,7 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
 
         if (remoteProg.status === 'fulfilled') {
           writeJson(k('progress'), remoteProg.value);
-          setWatchProgress(remoteProg.value);
+          setRawWatchProgress(remoteProg.value);
         }
 
         if (remoteWatched.status === 'fulfilled') {
@@ -329,19 +430,64 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
         }
 
         if (remoteCatalogs.status === 'fulfilled' && remoteCatalogs.value) {
-          writeJson(k('catalog_prefs'), remoteCatalogs.value);
-          setCatalogPrefs(remoteCatalogs.value);
+          setShowCatalogType(remoteCatalogs.value.showCatalogType);
+          writeJson(k('catalog_prefs'), remoteCatalogs.value.items);
+          setCatalogPrefs(remoteCatalogs.value.items);
         }
 
         if (remoteBlob.status === 'fulfilled' && remoteBlob.value) {
           const features = (remoteBlob.value as { features?: Record<string, unknown> }).features;
           const themeObj = features?.theme_settings as Record<string, unknown> | undefined;
-          if (themeObj && typeof themeObj.selected_theme === 'string') {
+          if (themeObj) {
+            const syncedTheme = decodeSyncString(themeObj, 'selected_theme');
+            const syncedCustomHex = decodeSyncString(themeObj, 'custom_theme_colors');
+            const syncedAmoled = decodeSyncBoolean(themeObj, 'amoled_enabled');
+            const syncedNavLayout = decodeSyncString(themeObj, 'desktop_navigation_layout');
+            const syncedNavStyle = decodeSyncString(themeObj, 'nav_bar_style');
+            const syncedNavGlow = decodeSyncBoolean(themeObj, 'nav_bar_glow_enabled');
+
             setAppearance((prev) => ({
               ...prev,
-              theme: themeObj.selected_theme as AppearanceSettings['theme'],
-              amoled: Boolean(themeObj.amoled ?? prev.amoled),
+              theme: (syncedTheme as AppearanceSettings['theme']) || prev.theme,
+              customAccentHex: syncedCustomHex || prev.customAccentHex,
+              amoled: syncedAmoled ?? prev.amoled,
+              navLayout: syncedNavLayout
+                ? syncedNavLayout.toLowerCase() === 'topbar'
+                  ? 'TopBar'
+                  : 'Sidebar'
+                : prev.navLayout,
+              navBarStyle: syncedNavStyle
+                ? (syncedNavStyle.toUpperCase() as AppearanceSettings['navBarStyle'])
+                : prev.navBarStyle,
+              navBarGlow: syncedNavGlow ?? prev.navBarGlow,
             }));
+          }
+        }
+
+        if (remoteCreds.status === 'fulfilled' && remoteCreds.value.length > 0) {
+          const debridPatch: Partial<DebridSettings> = {};
+          let remoteTmdbKey = '';
+          for (const c of remoteCreds.value) {
+            if (!c.value) continue;
+            if (c.provider === 'debrid:realdebrid') debridPatch.realDebridKey = c.value;
+            else if (c.provider === 'debrid:alldebrid') debridPatch.allDebridKey = c.value;
+            else if (c.provider === 'debrid:torbox') debridPatch.torBoxKey = c.value;
+            else if (c.provider === 'debrid:premiumize') debridPatch.premiumizeKey = c.value;
+            else if (c.provider === 'tmdb') remoteTmdbKey = c.value;
+          }
+          if (Object.keys(debridPatch).length > 0) {
+            setDebridSettings((prev) => {
+              const next = { ...prev, ...debridPatch };
+              writeJson('nuvio_debrid_settings_v1', next);
+              return next;
+            });
+          }
+          if (remoteTmdbKey) {
+            setIntegrationSettings((prev) => {
+              const next = { ...prev, tmdbApiKey: remoteTmdbKey };
+              writeJson('nuvio_integration_settings_v1', next);
+              return next;
+            });
           }
         }
 
@@ -350,7 +496,120 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
         setSyncing(false);
       }
     },
-    [hydrateAddonManifests],
+    [hydrateAddonManifests, hydratePluginRepos],
+  );
+
+  // Enrich WatchProgress & WatchedItems with Cinemeta/Addon metadata (title, artwork, episode still/title)
+  useEffect(() => {
+    const candidates: Array<{ type: ContentType; id: string }> = [];
+    const seenKeys = new Set<string>();
+
+    for (const p of rawWatchProgress) {
+      const k = `${p.contentType}:${p.contentId}`;
+      if (!seenKeys.has(k)) {
+        seenKeys.add(k);
+        const existing = enrichmentMap[k];
+        const stale = !existing || Date.now() - existing.updatedAt > ENRICHMENT_TTL_MS;
+        const missingEpisode =
+          typeof p.season === 'number' &&
+          typeof p.episode === 'number' &&
+          !existing?.videos?.some((v) => v.season === p.season && v.episode === p.episode);
+        if (stale || (!p.title && !existing?.title) || missingEpisode) {
+          candidates.push({ type: p.contentType, id: p.contentId });
+        }
+      }
+    }
+
+    for (const w of watchedItems) {
+      const k = `${w.type}:${w.id}`;
+      if (!seenKeys.has(k)) {
+        seenKeys.add(k);
+        const existing = enrichmentMap[k];
+        if (!existing || !existing.poster) {
+          candidates.push({ type: w.type, id: w.id });
+        }
+      }
+    }
+
+    const toFetch = candidates.filter((c) => !inFlightEnrichRef.current.has(`${c.type}:${c.id}`));
+    if (toFetch.length === 0) return;
+
+    let cancelled = false;
+    const queue = [...toFetch];
+
+    const runWorker = async () => {
+      while (queue.length > 0 && !cancelled) {
+        const next = queue.shift();
+        if (!next) break;
+        const k = `${next.type}:${next.id}`;
+        inFlightEnrichRef.current.add(k);
+        try {
+          const meta = await fetchMetaFromAddons(addons, next.type, next.id);
+          if (meta && !cancelled) {
+            const record: EnrichedMetaRecord = {
+              key: k,
+              id: meta.id || next.id,
+              type: meta.type || next.type,
+              title: meta.name,
+              poster: meta.poster,
+              background: meta.background,
+              logo: meta.logo,
+              imdbId: meta.imdb_id || (next.id.startsWith('tt') ? next.id : undefined),
+              releaseInfo: meta.releaseInfo || (meta.year ? String(meta.year) : undefined),
+              videos: meta.videos?.map((v) => ({
+                id: v.id,
+                season: v.season,
+                episode: v.episode ?? v.number,
+                title: v.title || v.name,
+                thumbnail: v.thumbnail,
+              })),
+              updatedAt: Date.now(),
+            };
+            setEnrichmentMap((prev) => {
+              const updated = { ...prev, [k]: record };
+              writeJson(ENRICHMENT_CACHE_KEY, updated);
+              return updated;
+            });
+          }
+        } catch {
+          // Ignore enrichment failures for single item
+        } finally {
+          inFlightEnrichRef.current.delete(k);
+        }
+      }
+    };
+
+    const workers = Array.from({ length: Math.min(4, toFetch.length) }, () => void runWorker());
+    void workers;
+
+    return () => {
+      cancelled = true;
+    };
+  }, [rawWatchProgress, watchedItems, addons, enrichmentMap]);
+
+  const watchProgress = useMemo<WatchProgressEntry[]>(() => {
+    return rawWatchProgress.map((p) => {
+      const rec = enrichmentMap[`${p.contentType}:${p.contentId}`];
+      const matchedEp =
+        typeof p.season === 'number' && typeof p.episode === 'number'
+          ? rec?.videos?.find((v) => v.season === p.season && v.episode === p.episode)
+          : undefined;
+      return {
+        ...p,
+        title: p.title || rec?.title,
+        poster: p.poster || rec?.poster,
+        background: p.background || rec?.background || rec?.poster,
+        logo: p.logo || rec?.logo,
+        imdbId: p.imdbId || rec?.imdbId,
+        episodeTitle: p.episodeTitle || matchedEp?.title,
+        episodeThumbnail: p.episodeThumbnail || matchedEp?.thumbnail,
+      };
+    });
+  }, [rawWatchProgress, enrichmentMap]);
+
+  const getEnrichedMeta = useCallback(
+    (type: ContentType, id: string) => enrichmentMap[`${type}:${id}`],
+    [enrichmentMap],
   );
 
   const handleAuthenticated = useCallback(
@@ -358,34 +617,54 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
       localStorage.removeItem('nuvio_guest_mode');
       setIsGuest(false);
       setUser(authedUser);
-      let loadedProfiles = GUEST_PROFILES.map((p) => ({ ...p, userId: authedUser.id, name: authedUser.email.split('@')[0] || 'Main' }));
-      try {
-        const remoteProfiles = await pullProfilesFromServer();
-        if (remoteProfiles.length > 0) {
-          loadedProfiles = remoteProfiles;
-        }
-      } catch {
-        // Keep fallback profile
+
+      let loadedProfiles = GUEST_PROFILES.map((p) => ({
+        ...p,
+        userId: authedUser.id,
+        name: authedUser.email.split('@')[0] || 'Main',
+      }));
+
+      const [remoteProfilesRes, avatarRes] = await Promise.allSettled([
+        pullProfilesFromServer(),
+        pullAvatarCatalog(),
+      ]);
+
+      if (remoteProfilesRes.status === 'fulfilled' && remoteProfilesRes.value.length > 0) {
+        loadedProfiles = remoteProfilesRes.value;
       }
+      if (avatarRes.status === 'fulfilled' && avatarRes.value.length > 0) {
+        setAvatarCatalog(avatarRes.value);
+        writeJson('nuvio_avatar_catalog_v1', avatarRes.value);
+      }
+
       setProfiles(loadedProfiles);
       writeJson('nuvio_profiles_v1', loadedProfiles);
 
-      const targetIndex = loadedProfiles.some((p) => p.profileIndex === activeProfileIndex)
-        ? activeProfileIndex
-        : loadedProfiles[0].profileIndex;
-      setActiveProfileIndex(targetIndex);
-      localStorage.setItem('nuvio_active_profile_idx', String(targetIndex));
-      if (loadedProfiles.length > 1) {
-        setShowProfileGate(true);
-      }
+      const sessionUnlockedIdx = Number(sessionStorage.getItem(unlockSessionKey(authedUser.id)) || '0');
+      const storedActiveIdx = Number(localStorage.getItem('nuvio_active_profile_idx') || '0');
+      const preferredIdx = sessionUnlockedIdx || storedActiveIdx || loadedProfiles[0].profileIndex;
+      const targetProfile =
+        loadedProfiles.find((p) => p.profileIndex === preferredIdx) || loadedProfiles[0];
 
-      await loadLocalProfileData(targetIndex, authedUser.id);
-      await syncProfileFromServer(authedUser.id, targetIndex);
+      setActiveProfileIndex(targetProfile.profileIndex);
+      localStorage.setItem('nuvio_active_profile_idx', String(targetProfile.profileIndex));
+
+      const canAutoUnlock =
+        (sessionUnlockedIdx > 0 && sessionUnlockedIdx === targetProfile.profileIndex) ||
+        (loadedProfiles.length <= 1 && !targetProfile.pinEnabled);
+
+      if (canAutoUnlock) {
+        sessionStorage.setItem(unlockSessionKey(authedUser.id), String(targetProfile.profileIndex));
+        setProfileUnlocked(true);
+        await loadLocalProfileData(targetProfile.profileIndex, authedUser.id);
+        await syncProfileFromServer(authedUser.id, targetProfile.profileIndex, targetProfile);
+      } else {
+        setProfileUnlocked(false);
+      }
     },
-    [activeProfileIndex, loadLocalProfileData, syncProfileFromServer],
+    [loadLocalProfileData, syncProfileFromServer],
   );
 
-  // Initial auth bootstrap
   useEffect(() => {
     let active = true;
     const init = async () => {
@@ -396,6 +675,7 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
           await handleAuthenticated(current);
         } else if (localStorage.getItem('nuvio_guest_mode') === '1') {
           setProfiles(GUEST_PROFILES);
+          setProfileUnlocked(true);
           await loadLocalProfileData(1, 'guest');
         }
       } finally {
@@ -408,6 +688,7 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
     const { data: sub } = supabase.auth.onAuthStateChange((event) => {
       if (event === 'SIGNED_OUT') {
         setUser(null);
+        setProfileUnlocked(false);
       }
     });
 
@@ -423,34 +704,82 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
     setUser(null);
     setProfiles(GUEST_PROFILES);
     setActiveProfileIndex(1);
+    setProfileUnlocked(true);
     void loadLocalProfileData(1, 'guest');
   }, [loadLocalProfileData]);
 
   const signOut = useCallback(async () => {
+    if (user) {
+      sessionStorage.removeItem(unlockSessionKey(user.id));
+    }
     await signOutAccount();
     localStorage.removeItem('nuvio_guest_mode');
     setUser(null);
     setIsGuest(false);
+    setProfileUnlocked(false);
     setActiveParty(null);
     showToast('Signed out', 'info');
-  }, [showToast]);
+  }, [user, showToast]);
 
-  const switchProfile = useCallback(
+  const selectUnlockedProfile = useCallback(
     async (profileIndex: number) => {
+      const targetProfile = profiles.find((p) => p.profileIndex === profileIndex);
       setActiveProfileIndex(profileIndex);
       localStorage.setItem('nuvio_active_profile_idx', String(profileIndex));
+      if (user) {
+        sessionStorage.setItem(unlockSessionKey(user.id), String(profileIndex));
+      }
+      setProfileUnlocked(true);
       setShowProfileGate(false);
+      setPinPromptProfile(null);
       await loadLocalProfileData(profileIndex, user?.id || 'guest');
       if (user) {
-        await syncProfileFromServer(user.id, profileIndex);
+        await syncProfileFromServer(user.id, profileIndex, targetProfile);
       }
-      showToast('Switched profile', 'info');
     },
-    [user, loadLocalProfileData, syncProfileFromServer, showToast],
+    [profiles, user, loadLocalProfileData, syncProfileFromServer],
   );
 
+  const verifyAndSelectProfile = useCallback(
+    async (profileIndex: number, pin: string): Promise<PinVerifyResult> => {
+      const res = await verifyProfilePin(profileIndex, pin);
+      if (res.unlocked) {
+        await selectUnlockedProfile(profileIndex);
+      }
+      return res;
+    },
+    [selectUnlockedProfile],
+  );
+
+  const requestProfileSwitch = useCallback(
+    (profile: NuvioProfile) => {
+      if (profile.profileIndex === activeProfileIndex && profileUnlocked) {
+        setShowProfileGate(false);
+        return;
+      }
+      if (profile.pinEnabled && user) {
+        setPinPromptProfile(profile);
+        setShowProfileGate(true);
+        return;
+      }
+      void selectUnlockedProfile(profile.profileIndex).then(() => {
+        showToast(`Switched to ${profile.name}`, 'info');
+      });
+    },
+    [activeProfileIndex, profileUnlocked, user, selectUnlockedProfile, showToast],
+  );
+
+  const refreshProfiles = useCallback(async () => {
+    if (!user) return;
+    const remote = await pullProfilesFromServer();
+    if (remote.length > 0) {
+      setProfiles(remote);
+      writeJson('nuvio_profiles_v1', remote);
+    }
+  }, [user]);
+
   const createLocalOrRemoteProfile = useCallback(
-    async (name: string, colorHex: string) => {
+    async (name: string, colorHex: string, avatar?: AvatarCatalogItem | null) => {
       const used = new Set(profiles.map((p) => p.profileIndex));
       let nextIdx = 1;
       while (used.has(nextIdx) && nextIdx <= 6) nextIdx += 1;
@@ -460,7 +789,9 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
         userId: user?.id || 'guest',
         profileIndex: nextIdx,
         name: name.trim() || `Profile ${nextIdx}`,
-        avatarColorHex: colorHex,
+        avatarColorHex: avatar?.bgColor || colorHex,
+        avatarId: avatar?.id ?? null,
+        avatarUrl: avatar?.imageUrl ?? null,
         usesPrimaryAddons: false,
         usesPrimaryPlugins: false,
         pinEnabled: false,
@@ -470,10 +801,45 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
       writeJson('nuvio_profiles_v1', updated);
       if (user) {
         await pushProfilesToServer(updated);
+        await refreshProfiles();
       }
       showToast(`Created profile "${next.name}"`, 'success');
     },
-    [profiles, user, showToast],
+    [profiles, user, refreshProfiles, showToast],
+  );
+
+  const deleteLocalOrRemoteProfile = useCallback(
+    async (profileIndex: number) => {
+      if (profileIndex === 1) {
+        throw new Error('Cannot delete the primary profile.');
+      }
+      if (user) {
+        await deleteProfileFromServer(profileIndex);
+        await refreshProfiles();
+      } else {
+        const updated = profiles.filter((p) => p.profileIndex !== profileIndex);
+        setProfiles(updated);
+        writeJson('nuvio_profiles_v1', updated);
+      }
+      showToast('Profile deleted', 'info');
+    },
+    [user, profiles, refreshProfiles, showToast],
+  );
+
+  const updateProfilePinSetting = useCallback(
+    async (profileIndex: number, pin: string | null, currentPin?: string): Promise<PinVerifyResult> => {
+      if (!user) {
+        return { unlocked: false, retryAfterSeconds: 0, message: 'Sign in required to manage Profile PINs.' };
+      }
+      const res = pin
+        ? await setProfilePin(profileIndex, pin, currentPin)
+        : await clearProfilePin(profileIndex, currentPin);
+      if (res.unlocked) {
+        await refreshProfiles();
+      }
+      return res;
+    },
+    [user, refreshProfiles],
   );
 
   const syncNow = useCallback(async () => {
@@ -481,19 +847,22 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
       showToast('Sign in to sync across devices', 'info');
       return;
     }
-    await syncProfileFromServer(user.id, activeProfileIndex);
+    await syncProfileFromServer(user.id, activeProfileIndex, activeProfile);
     showToast('Synced with Nuvio Cloud', 'success');
-  }, [user, activeProfileIndex, syncProfileFromServer, showToast]);
+  }, [user, activeProfileIndex, activeProfile, syncProfileFromServer, showToast]);
+
+  const effectiveAddonPid = activeProfile.usesPrimaryAddons ? 1 : activeProfileIndex;
+  const effectivePluginPid = activeProfile.usesPrimaryPlugins ? 1 : activeProfileIndex;
 
   const persistAddons = useCallback(
     (next: ManagedAddon[]) => {
       writeJson(
-        profileKey('addons'),
+        profileKey('addons', effectiveAddonPid),
         next.map((a) => ({ url: a.manifestUrl, enabled: a.enabled, userSetName: a.userSetName })),
       );
       if (user) {
         void pushAddonsToServer(
-          activeProfileIndex,
+          effectiveAddonPid,
           next.map((a, idx) => ({
             url: a.manifestUrl,
             name: a.userSetName || a.manifest?.name || '',
@@ -503,7 +872,7 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
         ).catch(() => undefined);
       }
     },
-    [profileKey, user, activeProfileIndex],
+    [profileKey, user, effectiveAddonPid],
   );
 
   const installAddon = useCallback(
@@ -589,6 +958,24 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
     [showToast],
   );
 
+  const persistPlugins = useCallback(
+    (next: PluginRepo[]) => {
+      writeJson(profileKey('plugins', effectivePluginPid), next);
+      if (user) {
+        void pushPluginsToServer(
+          effectivePluginPid,
+          next.map((r, idx) => ({
+            url: r.manifestUrl,
+            name: r.name,
+            enabled: r.enabled,
+            sort_order: idx,
+          })),
+        ).catch(() => undefined);
+      }
+    },
+    [profileKey, effectivePluginPid, user],
+  );
+
   const installPluginRepo = useCallback(
     async (rawUrl: string) => {
       const repo = await fetchPluginRepo(rawUrl);
@@ -597,20 +984,20 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
       }
       const next = [...plugins, repo];
       setPlugins(next);
-      writeJson(profileKey('plugins'), next);
+      persistPlugins(next);
       showToast(`Installed plugin repo "${repo.name}" (${repo.scrapers.length} scrapers)`, 'success');
     },
-    [plugins, profileKey, showToast],
+    [plugins, persistPlugins, showToast],
   );
 
   const removePluginRepo = useCallback(
     (manifestUrl: string) => {
       const next = plugins.filter((p) => p.manifestUrl !== manifestUrl);
       setPlugins(next);
-      writeJson(profileKey('plugins'), next);
+      persistPlugins(next);
       showToast('Plugin repository removed', 'info');
     },
-    [plugins, profileKey, showToast],
+    [plugins, persistPlugins, showToast],
   );
 
   const togglePluginScraper = useCallback(
@@ -624,9 +1011,9 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
             },
       );
       setPlugins(next);
-      writeJson(profileKey('plugins'), next);
+      persistPlugins(next);
     },
-    [plugins, profileKey],
+    [plugins, persistPlugins],
   );
 
   const isInLibrary = useCallback(
@@ -678,7 +1065,7 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
 
   const saveProgress = useCallback(
     (entry: WatchProgressEntry) => {
-      setWatchProgress((prev) => {
+      setRawWatchProgress((prev) => {
         const filtered = prev.filter((p) => p.progressKey !== entry.progressKey);
         const next = [entry, ...filtered].slice(0, 120);
         writeJson(profileKey('progress'), next);
@@ -702,7 +1089,7 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
 
   const removeProgress = useCallback(
     (progressKey: string) => {
-      setWatchProgress((prev) => {
+      setRawWatchProgress((prev) => {
         const next = prev.filter((p) => p.progressKey !== progressKey);
         writeJson(profileKey('progress'), next);
         return next;
@@ -716,9 +1103,13 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
 
   const isWatched = useCallback(
     (id: string, season?: number, episode?: number) =>
-      watchedItems.some(
-        (w) => w.id === id && (season === undefined ? w.season === undefined : w.season === season && w.episode === episode),
-      ),
+      watchedItems.some((w) => {
+        if (w.id !== id) return false;
+        if (season === undefined) {
+          return w.season === undefined || watchedItems.some((ep) => ep.id === id);
+        }
+        return w.season === season && w.episode === episode;
+      }),
     [watchedItems],
   );
 
@@ -764,9 +1155,12 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
             version: 4,
             features: {
               theme_settings: {
-                selected_theme: next.theme,
-                amoled: next.amoled,
-                desktop_navigation_layout: next.navLayout,
+                selected_theme: encodeSyncString(next.theme),
+                custom_theme_colors: encodeSyncString(next.customAccentHex),
+                amoled_enabled: encodeSyncBoolean(next.amoled),
+                desktop_navigation_layout: encodeSyncString(next.navLayout),
+                nav_bar_style: encodeSyncString(next.navBarStyle),
+                nav_bar_glow_enabled: encodeSyncBoolean(next.navBarGlow),
               },
             },
           }).catch(() => undefined);
@@ -827,28 +1221,33 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
     writeJson(profileKey('search_history'), []);
   }, [profileKey]);
 
-  const activeProfile = useMemo(
-    () => profiles.find((p) => p.profileIndex === activeProfileIndex) || profiles[0] || GUEST_PROFILES[0],
-    [profiles, activeProfileIndex],
-  );
-
   const needsAuthGate = authReady && !user && !isGuest;
+  const needsProfileSelection = Boolean(
+    authReady && user && !isGuest && !profileUnlocked && (profiles.length > 1 || activeProfile.pinEnabled),
+  );
 
   const value: NuvioContextValue = {
     authReady,
     user,
     isGuest,
     needsAuthGate,
+    needsProfileSelection,
+    profileUnlocked,
     profiles,
+    avatarCatalog,
     activeProfile,
     showProfileGate,
     setShowProfileGate,
+    pinPromptProfile,
+    setPinPromptProfile,
+    getProfileAvatarUrl,
     addons,
     plugins,
     library,
     watchProgress,
     watchedItems,
     catalogPrefs,
+    showCatalogType,
     appearance,
     playerSettings,
     debridSettings,
@@ -863,8 +1262,13 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
     enterGuestMode,
     handleAuthenticated,
     signOut,
-    switchProfile,
+    selectUnlockedProfile,
+    verifyAndSelectProfile,
+    requestProfileSwitch,
     createLocalOrRemoteProfile,
+    deleteLocalOrRemoteProfile,
+    updateProfilePinSetting,
+    refreshProfiles,
     syncNow,
     installAddon,
     removeAddon,
@@ -880,6 +1284,7 @@ export function NuvioProvider({ children }: { children: React.ReactNode }) {
     removeProgress,
     toggleWatched,
     isWatched,
+    getEnrichedMeta,
     updateAppearance,
     updatePlayerSettings,
     updateDebridSettings,

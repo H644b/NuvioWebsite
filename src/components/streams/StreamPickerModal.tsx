@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Copy, ExternalLink, Loader2, Play, Settings, X, Zap } from 'lucide-react';
+import { ArrowLeft, Copy, ExternalLink, Loader2, Play, RefreshCw, Settings, Zap } from 'lucide-react';
 import { useNuvio } from '../../context/NuvioContext';
 import { addonSupportsResource, fetchStreamsFromAddon } from '../../lib/addons';
 import { hasConfiguredDebrid, resolveTorrentViaDebrid } from '../../lib/debrid';
@@ -15,6 +15,7 @@ export interface StreamPickerTarget {
   subtitle?: string;
   poster?: string;
   background?: string;
+  logo?: string;
   tmdbId?: number;
   season?: number;
   episode?: number;
@@ -31,11 +32,18 @@ export function StreamPickerModal({
   const { addons, plugins, debridSettings, playerSettings, showToast } = useNuvio();
   const [streams, setStreams] = useState<NormalizedStream[]>([]);
   const [loadingProviders, setLoadingProviders] = useState<string[]>([]);
-  const [filter, setFilter] = useState<'all' | 'direct' | '4k' | '1080p'>('all');
+  const [providerFilter, setProviderFilter] = useState<string>('ALL');
+  const [qualityFilter, setQualityFilter] = useState<'ALL' | '4K' | '1080P'>('ALL');
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [torrentFallbackStream, setTorrentFallbackStream] = useState<NormalizedStream | null>(null);
   const [customUrlOpen, setCustomUrlOpen] = useState(false);
   const [customUrl, setCustomUrl] = useState('');
+  const [logoFailed, setLogoFailed] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  const loadSources = useCallback(() => {
+    setReloadNonce((n) => n + 1);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -82,16 +90,44 @@ export function StreamPickerModal({
     return () => {
       cancelled = true;
     };
-  }, [addons, plugins, target]);
+  }, [addons, plugins, target, reloadNonce]);
 
-  const filtered = useMemo(() => {
-    return streams.filter((s) => {
-      if (filter === 'direct') return s.badges.isDirect || hasConfiguredDebrid(debridSettings);
-      if (filter === '4k') return s.badges.resolution === '4K';
-      if (filter === '1080p') return s.badges.resolution === '1080p';
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const providerNames = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const s of streams) {
+      if (!seen.has(s.addonName)) {
+        seen.add(s.addonName);
+        list.push(s.addonName);
+      }
+    }
+    return list;
+  }, [streams]);
+
+  const groupedStreams = useMemo(() => {
+    const filtered = streams.filter((s) => {
+      if (providerFilter !== 'ALL' && s.addonName !== providerFilter) return false;
+      if (qualityFilter === '4K' && s.badges.resolution !== '4K') return false;
+      if (qualityFilter === '1080P' && s.badges.resolution !== '1080p') return false;
       return true;
     });
-  }, [streams, filter, debridSettings]);
+
+    const groups = new Map<string, NormalizedStream[]>();
+    for (const s of filtered) {
+      const existing = groups.get(s.addonName) || [];
+      existing.push(s);
+      groups.set(s.addonName, existing);
+    }
+    return Array.from(groups.entries());
+  }, [streams, providerFilter, qualityFilter]);
 
   const launchPlayer = (playUrl: string, chosenStream: NormalizedStream) => {
     onClose();
@@ -143,257 +179,425 @@ export function StreamPickerModal({
     ? `magnet:?xt=urn:btih:${torrentFallbackStream.infoHash}&dn=${encodeURIComponent(target.title)}`
     : '';
 
+  const backdropUrl = target.background || target.poster;
+
   return (
-    <div className="nuvio-modal-backdrop" onClick={onClose}>
-      <div className="nuvio-modal" style={{ maxWidth: 740 }} onClick={(e) => e.stopPropagation()}>
-        <div
+    <div
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 850,
+        background: 'var(--bg)',
+        overflow: 'hidden',
+        display: 'flex',
+        flexDirection: 'column',
+      }}
+    >
+      {/* Full-bleed blurred backdrop + cinematic scrim (matches desktop_streams.png) */}
+      {backdropUrl && (
+        <img
+          src={backdropUrl}
+          alt=""
           style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '18px 22px',
-            borderBottom: '1px solid var(--border)',
+            position: 'absolute',
+            inset: 0,
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            objectPosition: 'center 25%',
+            filter: 'brightness(0.65)',
           }}
-        >
-          <div style={{ minWidth: 0 }}>
-            <div style={{ fontSize: 17, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {target.title}
-            </div>
-            <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
-              {target.subtitle || 'Select a stream source'}
-            </div>
-          </div>
-          <button type="button" className="nuvio-btn nuvio-btn-ghost" aria-label="Close" onClick={onClose}>
-            <X size={18} />
-          </button>
-        </div>
+        />
+      )}
+      <div
+        style={{
+          position: 'absolute',
+          inset: 0,
+          background:
+            'radial-gradient(circle at 25% 50%, rgba(0,0,0,0.38) 0%, rgba(0,0,0,0.72) 100%)',
+        }}
+      />
 
-        {/* Filters */}
+      {/* Top-left circular back button */}
+      <button
+        type="button"
+        aria-label="Back"
+        onClick={onClose}
+        style={{
+          position: 'absolute',
+          top: 28,
+          left: 36,
+          zIndex: 5,
+          width: 48,
+          height: 48,
+          borderRadius: 999,
+          background: 'rgba(0, 0, 0, 0.38)',
+          color: '#FFFFFF',
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          backdropFilter: 'blur(12px)',
+        }}
+      >
+        <ArrowLeft size={22} />
+      </button>
+
+      {/* Two-Column Streams Screen Grid */}
+      <div
+        style={{
+          position: 'relative',
+          zIndex: 2,
+          flex: 1,
+          minHeight: 0,
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
+          alignItems: 'stretch',
+          gap: 32,
+          padding: '84px 36px 28px',
+        }}
+      >
+        {/* Left Column: Centered Title / Logo & Episode Context */}
         <div
           style={{
             display: 'flex',
+            flexDirection: 'column',
             alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 10,
-            padding: '12px 22px',
-            borderBottom: '1px solid var(--border)',
+            justifyContent: 'center',
+            textAlign: 'center',
+            padding: '0 24px',
           }}
         >
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            {(['all', 'direct', '4k', '1080p'] as const).map((f) => (
-              <button
-                key={f}
-                type="button"
-                className={`nuvio-pill ${filter === f ? 'active' : ''}`}
-                onClick={() => setFilter(f)}
-              >
-                {f === 'all' ? `All (${streams.length})` : f === 'direct' ? 'Playable in Browser' : f.toUpperCase()}
-              </button>
-            ))}
-            <button
-              type="button"
-              className={`nuvio-pill ${customUrlOpen ? 'active' : ''}`}
-              onClick={() => setCustomUrlOpen((v) => !v)}
+          {target.logo && !logoFailed ? (
+            <img
+              src={target.logo}
+              alt={target.title}
+              onError={() => setLogoFailed(true)}
+              style={{
+                maxHeight: 110,
+                maxWidth: 'min(420px, 85%)',
+                objectFit: 'contain',
+                marginBottom: 14,
+                filter: 'drop-shadow(0 8px 24px rgba(0,0,0,0.7))',
+              }}
+            />
+          ) : (
+            <h1
+              style={{
+                margin: '0 0 10px',
+                fontSize: 'clamp(28px, 3vw, 38px)',
+                fontWeight: 800,
+                color: '#FFFFFF',
+                textShadow: '0 4px 20px rgba(0,0,0,0.75)',
+              }}
             >
-              Custom URL
-            </button>
-          </div>
+              {target.title}
+            </h1>
+          )}
 
-          {loadingProviders.length > 0 && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-muted)' }}>
-              <Loader2 size={14} className="spin" />
-              Fetching {loadingProviders.length} source{loadingProviders.length > 1 ? 's' : ''}...
+          {target.subtitle && (
+            <div
+              style={{
+                fontSize: 15,
+                fontWeight: 600,
+                color: 'rgba(245, 247, 248, 0.78)',
+                maxWidth: 460,
+                textShadow: '0 2px 12px rgba(0,0,0,0.7)',
+              }}
+            >
+              {target.subtitle}
             </div>
           )}
         </div>
 
-        {customUrlOpen && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!customUrl.trim()) return;
-              launchPlayer(customUrl.trim(), {
-                id: 'custom-url',
-                addonName: 'Custom Stream',
-                name: 'Direct / HLS URL',
-                description: customUrl.trim(),
-                url: customUrl.trim(),
-                badges: {
-                  isCached: false,
-                  isTorrent: false,
-                  isHls: /\.m3u8($|\?)/i.test(customUrl.trim()),
-                  isDirect: true,
-                },
-                qualityScore: 1000,
-                raw: { url: customUrl.trim() },
-              });
-            }}
+        {/* Right Column: Frosted Glass Stream List Container */}
+        <div
+          style={{
+            background: 'rgba(14, 16, 18, 0.68)',
+            backdropFilter: 'blur(28px) saturate(135%)',
+            WebkitBackdropFilter: 'blur(28px) saturate(135%)',
+            borderRadius: 24,
+            border: '1px solid rgba(255,255,255,0.09)',
+            display: 'flex',
+            flexDirection: 'column',
+            minHeight: 0,
+            maxHeight: 'calc(100vh - 112px)',
+            overflow: 'hidden',
+          }}
+        >
+          {/* Top Pill Controls */}
+          <div
             style={{
               display: 'flex',
-              gap: 10,
-              padding: '12px 22px',
-              borderBottom: '1px solid var(--border)',
-              background: 'rgba(255,255,255,0.03)',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 8,
+              padding: '18px 20px 14px',
+              borderBottom: '0.5px solid rgba(255,255,255,0.07)',
             }}
           >
-            <input
-              className="nuvio-input"
-              style={{ height: 38, flex: 1 }}
-              placeholder="Paste direct MP4 / WebM / HLS (.m3u8) URL..."
-              value={customUrl}
-              onChange={(e) => setCustomUrl(e.target.value)}
-            />
-            <button type="submit" className="nuvio-btn nuvio-btn-primary" style={{ height: 38 }}>
-              <Play size={14} fill="currentColor" /> Play
-            </button>
-          </form>
-        )}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                aria-label="Refresh streams"
+                onClick={loadSources}
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: 999,
+                  background: 'rgba(255,255,255,0.09)',
+                  color: '#F5F7F8',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <RefreshCw size={15} className={loadingProviders.length > 0 ? 'spin' : undefined} />
+              </button>
 
-        <div style={{ padding: 18, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {torrentFallbackStream ? (
-            <div className="nuvio-card" style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 14 }}>
-              <div style={{ fontSize: 15, fontWeight: 700 }}>Torrent Stream Requires Debrid or External Player</div>
-              <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                Browsers cannot stream raw BitTorrent peers directly. Configure a Debrid API key (Real-Debrid, AllDebrid, TorBox, or Premiumize) in Settings to unlock instant direct HTTPS playback, or open the magnet link externally.
-              </p>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+              <button
+                type="button"
+                className={`nuvio-pill ${providerFilter === 'ALL' ? 'active' : ''}`}
+                onClick={() => setProviderFilter('ALL')}
+              >
+                All
+              </button>
+
+              {providerNames.map((name) => (
+                <button
+                  key={name}
+                  type="button"
+                  className={`nuvio-pill ${providerFilter === name ? 'active' : ''}`}
+                  onClick={() => setProviderFilter(name)}
+                >
+                  {name}
+                </button>
+              ))}
+
+              {(['4K', '1080P'] as const).map((q) => (
+                <button
+                  key={q}
+                  type="button"
+                  className={`nuvio-pill ${qualityFilter === q ? 'active' : ''}`}
+                  onClick={() => setQualityFilter((prev) => (prev === q ? 'ALL' : q))}
+                >
+                  {q}
+                </button>
+              ))}
+
+              <button
+                type="button"
+                className={`nuvio-pill ${customUrlOpen ? 'active' : ''}`}
+                onClick={() => setCustomUrlOpen((v) => !v)}
+              >
+                Custom URL
+              </button>
+            </div>
+
+            {loadingProviders.length > 0 && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#969CA3' }}>
+                <Loader2 size={14} className="spin" />
+                Fetching {loadingProviders.length}...
+              </div>
+            )}
+          </div>
+
+          {customUrlOpen && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!customUrl.trim()) return;
+                launchPlayer(customUrl.trim(), {
+                  id: 'custom-url',
+                  addonName: 'Custom Stream',
+                  name: 'Direct / HLS URL',
+                  description: customUrl.trim(),
+                  url: customUrl.trim(),
+                  badges: {
+                    isCached: false,
+                    isTorrent: false,
+                    isHls: /\.m3u8($|\?)/i.test(customUrl.trim()),
+                    isDirect: true,
+                  },
+                  qualityScore: 1000,
+                  raw: { url: customUrl.trim() },
+                });
+              }}
+              style={{
+                display: 'flex',
+                gap: 10,
+                padding: '12px 20px',
+                borderBottom: '0.5px solid rgba(255,255,255,0.07)',
+                background: 'rgba(255,255,255,0.03)',
+              }}
+            >
+              <input
+                className="nuvio-input"
+                style={{ height: 38, flex: 1 }}
+                placeholder="Paste direct MP4 / WebM / HLS (.m3u8) URL..."
+                value={customUrl}
+                onChange={(e) => setCustomUrl(e.target.value)}
+              />
+              <button type="submit" className="nuvio-btn nuvio-btn-primary" style={{ height: 38 }}>
+                <Play size={14} fill="currentColor" /> Play
+              </button>
+            </form>
+          )}
+
+          {/* Scrollable Stream Groups */}
+          <div style={{ flex: 1, overflowY: 'auto', padding: '16px 20px 24px', display: 'flex', flexDirection: 'column', gap: 18 }}>
+            {torrentFallbackStream ? (
+              <div className="nuvio-card" style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 14 }}>
+                <div style={{ fontSize: 15, fontWeight: 700 }}>Torrent Stream Requires Debrid or External Player</div>
+                <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                  Browsers cannot stream raw BitTorrent peers directly. Configure a Debrid API key (Real-Debrid, AllDebrid, TorBox, or Premiumize) in Settings to unlock instant direct HTTPS playback, or open the magnet link externally.
+                </p>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+                  <button
+                    type="button"
+                    className="nuvio-btn nuvio-btn-primary"
+                    onClick={() => {
+                      onClose();
+                      navigate('/settings?section=services');
+                    }}
+                  >
+                    <Settings size={15} />
+                    Configure Debrid
+                  </button>
+                  <button
+                    type="button"
+                    className="nuvio-btn nuvio-btn-glass"
+                    onClick={() => {
+                      void navigator.clipboard.writeText(magnetUrl);
+                      showToast('Copied magnet link', 'success');
+                    }}
+                  >
+                    <Copy size={15} />
+                    Copy Magnet
+                  </button>
+                  {playerSettings.externalPlayerScheme !== 'none' && (
+                    <a
+                      className="nuvio-btn nuvio-btn-glass"
+                      href={`${playerSettings.externalPlayerScheme}://${magnetUrl}`}
+                    >
+                      <ExternalLink size={15} />
+                      Open in {playerSettings.externalPlayerScheme.toUpperCase()}
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    className="nuvio-btn nuvio-btn-ghost"
+                    onClick={() => setTorrentFallbackStream(null)}
+                  >
+                    Back to Streams
+                  </button>
+                </div>
+              </div>
+            ) : groupedStreams.length === 0 && loadingProviders.length === 0 ? (
+              <div style={{ padding: '48px 16px', textAlign: 'center', color: 'var(--text-muted)' }}>
+                <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--text-primary)', marginBottom: 6 }}>
+                  No streams found
+                </div>
+                <div style={{ fontSize: 13, marginBottom: 18 }}>
+                  Install a Stremio stream addon or Nuvio JS plugin in Addons to fetch playable sources.
+                </div>
                 <button
                   type="button"
                   className="nuvio-btn nuvio-btn-primary"
                   onClick={() => {
                     onClose();
-                    navigate('/settings?section=debrid');
+                    navigate('/settings?section=services');
                   }}
                 >
-                  <Settings size={15} />
-                  Configure Debrid
-                </button>
-                <button
-                  type="button"
-                  className="nuvio-btn nuvio-btn-glass"
-                  onClick={() => {
-                    void navigator.clipboard.writeText(magnetUrl);
-                    showToast('Copied magnet link', 'success');
-                  }}
-                >
-                  <Copy size={15} />
-                  Copy Magnet
-                </button>
-                {playerSettings.externalPlayerScheme !== 'none' && (
-                  <a
-                    className="nuvio-btn nuvio-btn-glass"
-                    href={`${playerSettings.externalPlayerScheme}://${magnetUrl}`}
-                  >
-                    <ExternalLink size={15} />
-                    Open in {playerSettings.externalPlayerScheme.toUpperCase()}
-                  </a>
-                )}
-                <button
-                  type="button"
-                  className="nuvio-btn nuvio-btn-ghost"
-                  onClick={() => setTorrentFallbackStream(null)}
-                >
-                  Back to Streams
+                  Open Services &amp; Addons
                 </button>
               </div>
-            </div>
-          ) : filtered.length === 0 && loadingProviders.length === 0 ? (
-            <div style={{ padding: '36px 16px', textAlign: 'center', color: 'var(--text-muted)' }}>
-              <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)', marginBottom: 6 }}>
-                No streams found
-              </div>
-              <div style={{ fontSize: 13, marginBottom: 16 }}>
-                Install a Stremio stream addon or Nuvio JS plugin in Addons to fetch playable sources.
-              </div>
-              <button
-                type="button"
-                className="nuvio-btn nuvio-btn-primary"
-                onClick={() => {
-                  onClose();
-                  navigate('/addons');
-                }}
-              >
-                Open Addons Manager
-              </button>
-            </div>
-          ) : (
-            filtered.map((s) => {
-              const isBusy = resolvingId === s.id;
-              return (
-                <button
-                  key={s.id}
-                  type="button"
-                  disabled={Boolean(resolvingId)}
-                  onClick={() => void handleSelectStream(s)}
-                  style={{
-                    textAlign: 'left',
-                    padding: '14px 16px',
-                    borderRadius: 14,
-                    background: 'rgba(255,255,255,0.04)',
-                    border: '1px solid var(--border)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 14,
-                    transition: 'background-color 140ms var(--ease-nuvio), border-color 140ms var(--ease-nuvio)',
-                  }}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.background = 'rgba(255,255,255,0.08)';
-                    e.currentTarget.style.borderColor = 'var(--border-strong)';
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.background = 'rgba(255,255,255,0.04)';
-                    e.currentTarget.style.borderColor = 'var(--border)';
-                  }}
-                >
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 6 }}>
-                      <span style={{ fontSize: 13, fontWeight: 700 }}>{s.name}</span>
-                      {s.badges.resolution && <span className="nuvio-badge nuvio-badge-accent">{s.badges.resolution}</span>}
-                      {s.badges.hdr && <span className="nuvio-badge">{s.badges.hdr}</span>}
-                      {s.badges.audio && <span className="nuvio-badge">{s.badges.audio}</span>}
-                      {s.badges.source && <span className="nuvio-badge">{s.badges.source}</span>}
-                      {s.badges.sizeText && <span className="nuvio-badge">{s.badges.sizeText}</span>}
-                      {s.badges.isCached && (
-                        <span className="nuvio-badge" style={{ color: '#22D37C', borderColor: 'rgba(34,211,124,0.4)' }}>
-                          <Zap size={11} /> Instant
-                        </span>
-                      )}
-                      {s.badges.isHls && <span className="nuvio-badge">HLS</span>}
-                      {s.badges.isTorrent && !s.badges.isCached && <span className="nuvio-badge">Torrent</span>}
-                    </div>
-                    <div
-                      style={{
-                        fontSize: 12,
-                        color: 'var(--text-secondary)',
-                        whiteSpace: 'pre-line',
-                        lineHeight: 1.4,
-                        wordBreak: 'break-word',
-                      }}
-                    >
-                      {s.description}
-                    </div>
+            ) : (
+              groupedStreams.map(([provider, groupStreams]) => (
+                <div key={provider} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div style={{ fontSize: 14, fontWeight: 700, color: '#F5F7F8', paddingLeft: 2 }}>
+                    {provider}
                   </div>
-                  <div
-                    style={{
-                      width: 36,
-                      height: 36,
-                      borderRadius: 99,
-                      background: 'var(--accent)',
-                      color: 'var(--on-accent)',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      flexShrink: 0,
-                    }}
-                  >
-                    {isBusy ? <Loader2 size={16} className="spin" /> : s.externalUrl ? <ExternalLink size={16} /> : <Play size={16} fill="currentColor" />}
-                  </div>
-                </button>
-              );
-            })
-          )}
+                  {groupStreams.map((s) => {
+                    const isBusy = resolvingId === s.id;
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        disabled={Boolean(resolvingId)}
+                        onClick={() => void handleSelectStream(s)}
+                        style={{
+                          width: '100%',
+                          textAlign: 'left',
+                          padding: '15px 16px',
+                          borderRadius: 16,
+                          background: 'rgba(255, 255, 255, 0.06)',
+                          border: '1px solid rgba(255, 255, 255, 0.06)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 14,
+                          transition: 'background-color 140ms ease, border-color 140ms ease',
+                        }}
+                        onMouseEnter={(e) => {
+                          e.currentTarget.style.background = 'rgba(255, 255, 255, 0.11)';
+                          e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.16)';
+                        }}
+                        onMouseLeave={(e) => {
+                          e.currentTarget.style.background = 'rgba(255, 255, 255, 0.06)';
+                          e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.06)';
+                        }}
+                      >
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ fontSize: 14, fontWeight: 700, color: '#FFFFFF', marginBottom: 6 }}>
+                            {s.name}
+                          </div>
+                          <div
+                            style={{
+                              fontSize: 12.5,
+                              color: 'rgba(245, 247, 248, 0.78)',
+                              whiteSpace: 'pre-line',
+                              lineHeight: 1.45,
+                              wordBreak: 'break-word',
+                            }}
+                          >
+                            {s.description}
+                          </div>
+
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 10 }}>
+                            {s.badges.sizeText && (
+                              <span
+                                style={{
+                                  padding: '3px 8px',
+                                  borderRadius: 6,
+                                  background: 'rgba(0,0,0,0.45)',
+                                  color: '#F5F7F8',
+                                  fontSize: 11,
+                                  fontWeight: 700,
+                                }}
+                              >
+                                {`SIZE ${s.badges.sizeText.toUpperCase()}`}
+                              </span>
+                            )}
+                            {s.badges.resolution && <span className="nuvio-badge">{s.badges.resolution}</span>}
+                            {s.badges.hdr && <span className="nuvio-badge">{s.badges.hdr}</span>}
+                            {s.badges.audio && <span className="nuvio-badge">{s.badges.audio}</span>}
+                            {s.badges.isCached && (
+                              <span className="nuvio-badge" style={{ color: '#22D37C', borderColor: 'rgba(34,211,124,0.4)' }}>
+                                <Zap size={11} /> Instant
+                              </span>
+                            )}
+                            {s.badges.isHls && <span className="nuvio-badge">HLS</span>}
+                            {isBusy && <Loader2 size={14} className="spin" style={{ color: 'var(--accent)' }} />}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              ))
+            )}
+          </div>
         </div>
       </div>
     </div>

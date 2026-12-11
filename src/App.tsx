@@ -1,5 +1,6 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AppShell } from './components/nav/AppShell';
+import { ProfileSelectionScreen } from './components/ProfileSelectionScreen';
 import { NuvioProvider, useNuvio } from './context/NuvioContext';
 import { AddonsPage } from './pages/AddonsPage';
 import { AuthPage } from './pages/AuthPage';
@@ -15,7 +16,7 @@ import { SearchPage } from './pages/SearchPage';
 import { SettingsPage } from './pages/SettingsPage';
 
 function AppRoutes() {
-  const { authReady, needsAuthGate } = useNuvio();
+  const { authReady, needsAuthGate, needsProfileSelection } = useNuvio();
 
   if (!authReady) {
     return (
@@ -35,6 +36,10 @@ function AppRoutes() {
 
   if (needsAuthGate) {
     return <AuthPage />;
+  }
+
+  if (needsProfileSelection) {
+    return <ProfileSelectionScreen />;
   }
 
   return (

@@ -19,19 +19,28 @@ interface LoadedCatalogRow {
   loading: boolean;
 }
 
+function formatCatalogTypeLabel(type: string): string {
+  const lower = type.toLowerCase();
+  if (lower === 'movie' || lower === 'movies') return 'Movies';
+  if (lower === 'series') return 'Series';
+  if (lower === 'anime') return 'Anime';
+  return type.charAt(0).toUpperCase() + type.slice(1);
+}
+
 export function HomePage() {
   const navigate = useNavigate();
-  const { addons, appearance, catalogPrefs } = useNuvio();
+  const { addons, appearance, catalogPrefs, showCatalogType } = useNuvio();
   const [rows, setRows] = useState<LoadedCatalogRow[]>([]);
   const [streamTarget, setStreamTarget] = useState<StreamPickerTarget | null>(null);
 
   const catalogDefs = useMemo(() => {
-    const list: Array<{
+    const discovered: Array<{
       key: string;
+      altKeys: string[];
       addon: ManagedAddon;
       type: string;
       catalogId: string;
-      title: string;
+      baseName: string;
     }> = [];
 
     for (const addon of addons) {
@@ -41,19 +50,50 @@ export function HomePage() {
         const hasRequiredExtra = cat.extra?.some((e) => e.isRequired);
         if (hasRequiredExtra) continue;
         const key = `${addon.manifestUrl}::${cat.type}::${cat.id}`;
-        const pref = catalogPrefs.find((p) => p.key === key);
-        if (pref && !pref.visible) continue;
-        list.push({
+        const altKeys = [
+          `${addon.manifest.id}:${cat.type}:${cat.id}`,
+          `${addon.manifest.id}::${cat.type}::${cat.id}`,
+          `${addon.manifestUrl}:${cat.type}:${cat.id}`,
+        ];
+        discovered.push({
           key,
+          altKeys,
           addon,
           type: cat.type,
           catalogId: cat.id,
-          title: pref?.customTitle || cat.name || cat.id,
+          baseName: cat.name || cat.id,
         });
       }
     }
-    return list;
-  }, [addons, catalogPrefs]);
+
+    const withPref = discovered
+      .map((d, originalIdx) => {
+        const pref = catalogPrefs.find(
+          (p) =>
+            p.key === d.key ||
+            d.altKeys.includes(p.key) ||
+            (p.catalogId === d.catalogId &&
+              p.type === d.type &&
+              (p.addonId === d.addon.manifest?.id || p.addonUrl === d.addon.manifestUrl)),
+        );
+        if (pref && !pref.visible) return null;
+        const rawTitle = pref?.customTitle || d.baseName;
+        const typeSuffix = showCatalogType && !rawTitle.toLowerCase().includes(d.type.toLowerCase())
+          ? ` - ${formatCatalogTypeLabel(d.type)}`
+          : '';
+        return {
+          key: d.key,
+          addon: d.addon,
+          type: d.type,
+          catalogId: d.catalogId,
+          title: `${rawTitle}${typeSuffix}`,
+          order: pref?.order ?? 1000 + originalIdx,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    return withPref.sort((a, b) => a.order - b.order);
+  }, [addons, catalogPrefs, showCatalogType]);
 
   useEffect(() => {
     let cancelled = false;
@@ -64,13 +104,17 @@ export function HomePage() {
 
     setRows(
       catalogDefs.map((d) => ({
-        ...d,
+        key: d.key,
+        addon: d.addon,
+        type: d.type,
+        catalogId: d.catalogId,
+        title: d.title,
         items: [],
         loading: true,
       })),
     );
 
-    for (const def of catalogDefs.slice(0, 12)) {
+    for (const def of catalogDefs.slice(0, 14)) {
       fetchAddonCatalog(def.addon, def.type, def.catalogId)
         .then((items) => {
           if (cancelled) return;
@@ -109,10 +153,11 @@ export function HomePage() {
       title: entry.title || entry.contentId,
       subtitle:
         typeof entry.season === 'number' && typeof entry.episode === 'number'
-          ? `Resume S${entry.season} · E${entry.episode}`
+          ? `S${entry.season} E${entry.episode}${entry.episodeTitle ? ` - ${entry.episodeTitle}` : ''}`
           : 'Resume playback',
       poster: entry.poster,
-      background: entry.background,
+      background: entry.episodeThumbnail || entry.background || entry.poster,
+      logo: entry.logo,
       season: entry.season,
       episode: entry.episode,
     });
@@ -122,7 +167,7 @@ export function HomePage() {
     <div style={{ paddingBottom: 96 }}>
       {appearance.heroEnabled && <HeroCarousel items={heroItems} />}
 
-      <div style={{ paddingTop: appearance.heroEnabled ? 8 : appearance.navLayout === 'TopBar' ? 84 : 28 }}>
+      <div style={{ paddingTop: appearance.heroEnabled ? 4 : appearance.navLayout === 'TopBar' ? 84 : 28 }}>
         <ContinueWatchingRow onSelectEntry={handleResumeEntry} />
 
         {rows.length === 0 && addons.every((a) => !a.isRefreshing) ? (
@@ -141,7 +186,6 @@ export function HomePage() {
             <CatalogRow
               key={row.key}
               title={row.title}
-              subtitle={`${row.type} · ${row.addon.manifest?.name || ''}`}
               items={row.items}
               loading={row.loading}
               seeAllTo={`/catalog/${encodeURIComponent(row.addon.manifestUrl)}/${encodeURIComponent(row.type)}/${encodeURIComponent(row.catalogId)}`}

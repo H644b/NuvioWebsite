@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Bookmark, Check, Film, Grid3X3, List, Play, Star, Tv, Users, X } from 'lucide-react';
+import { ArrowLeft, Bookmark, Check, Film, Grid3X3, List, Maximize2, Minimize2, Play, Star, Tv, Users, X } from 'lucide-react';
 import { PosterCard } from '../components/home/PosterCard';
 import { StreamPickerModal, type StreamPickerTarget } from '../components/streams/StreamPickerModal';
 import { useNuvio } from '../context/NuvioContext';
@@ -54,6 +54,25 @@ export function DetailsPage() {
   const [trailerYtId, setTrailerYtId] = useState<string | null>(null);
   const [streamTarget, setStreamTarget] = useState<StreamPickerTarget | null>(null);
   const [logoFailed, setLogoFailed] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  useEffect(() => {
+    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFs);
+    return () => document.removeEventListener('fullscreenchange', onFs);
+  }, []);
+
+  const toggleFullscreen = async () => {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else {
+        await document.documentElement.requestFullscreen();
+      }
+    } catch {
+      // Ignore
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -141,14 +160,16 @@ export function DetailsPage() {
       if (targetEp) {
         const s = targetEp.season ?? 1;
         const e = targetEp.episode ?? targetEp.number ?? 1;
+        const epTitle = targetEp.title || targetEp.name || '';
         setStreamTarget({
           contentId: decodedId,
           contentType: decodedType,
           videoId: targetEp.id,
           title: meta.name,
-          subtitle: `S${s} · E${e} — ${targetEp.title || targetEp.name || ''}`,
+          subtitle: `S${s} E${e}${epTitle ? ` - ${epTitle}` : ''}`,
           poster: meta.poster,
           background: meta.background,
+          logo: meta.logo,
           tmdbId: meta.moviedb_id,
           season: s,
           episode: e,
@@ -164,6 +185,7 @@ export function DetailsPage() {
       title: meta.name,
       poster: meta.poster,
       background: meta.background,
+      logo: meta.logo,
       tmdbId: meta.moviedb_id,
     });
   };
@@ -292,28 +314,51 @@ export function DetailsPage() {
           }}
         />
 
-        {/* NuvioBackButton (36x36dp rounded 12dp) */}
+        {/* Circular Translucent Back & Fullscreen Buttons (DesktopDetailHero) */}
         <button
           type="button"
           aria-label="Back"
           onClick={() => navigate(-1)}
           style={{
             position: 'absolute',
-            top: 24,
+            top: 28,
             left: 36,
             zIndex: 4,
-            width: 36,
-            height: 36,
-            borderRadius: 12,
-            background: 'var(--bg-elevated)',
-            border: '0.5px solid var(--border)',
-            color: 'var(--text-primary)',
+            width: 48,
+            height: 48,
+            borderRadius: 999,
+            background: 'rgba(34, 34, 38, 0.76)',
+            color: '#F5F7F8',
             display: 'inline-flex',
             alignItems: 'center',
             justifyContent: 'center',
+            backdropFilter: 'blur(10px)',
           }}
         >
-          <ArrowLeft size={18} />
+          <ArrowLeft size={21} />
+        </button>
+
+        <button
+          type="button"
+          aria-label={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+          onClick={() => void toggleFullscreen()}
+          style={{
+            position: 'absolute',
+            top: 28,
+            right: 36,
+            zIndex: 4,
+            width: 48,
+            height: 48,
+            borderRadius: 999,
+            background: 'rgba(34, 34, 38, 0.76)',
+            color: '#F5F7F8',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            backdropFilter: 'blur(10px)',
+          }}
+        >
+          {isFullscreen ? <Minimize2 size={20} /> : <Maximize2 size={20} />}
         </button>
 
         {/* Bottom-left Content Column (max-width: 760dp) */}
@@ -428,8 +473,16 @@ export function DetailsPage() {
                 gap: 8,
               }}
             >
-              <Play size={20} fill="currentColor" />
-              {activeProgress ? 'Resume' : 'Play'}
+              <Play size={18} fill="currentColor" />
+              {decodedType === 'series'
+                ? activeProgress && typeof activeProgress.season === 'number' && typeof activeProgress.episode === 'number'
+                  ? `Resume S${activeProgress.season} E${activeProgress.episode}`
+                  : episodesForSeason[0]
+                    ? `Play S${episodesForSeason[0].season ?? selectedSeason} E${episodesForSeason[0].episode ?? episodesForSeason[0].number ?? 1}`
+                    : 'Play'
+                : activeProgress
+                  ? 'Resume'
+                  : 'Play'}
             </button>
 
             <button

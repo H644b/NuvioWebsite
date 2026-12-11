@@ -303,7 +303,7 @@ export function AuthPage() {
                   className="nuvio-auth-input"
                   type={showPass ? 'text' : 'password'}
                   required
-                  minLength={6}
+                  minLength={mode === 'signup' ? 6 : undefined}
                   placeholder="Password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}

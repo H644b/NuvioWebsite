@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Check } from 'lucide-react';
+import { Check, Film } from 'lucide-react';
 import { useNuvio } from '../../context/NuvioContext';
 import type { MetaPreview } from '../../types/nuvio';
 
 export function PosterCard({
   item,
-  width = 158,
+  width = 180,
 }: {
   item: MetaPreview;
   width?: number;
@@ -15,6 +15,7 @@ export function PosterCard({
   const { isWatched } = useNuvio();
   const [imgFailed, setImgFailed] = useState(false);
   const watched = isWatched(item.id);
+  const imageUrl = item.poster || item.background;
 
   const openDetails = () => {
     navigate(`/details/${encodeURIComponent(item.type)}/${encodeURIComponent(item.id)}`, {
@@ -35,7 +36,7 @@ export function PosterCard({
         flexShrink: 0,
         display: 'flex',
         flexDirection: 'column',
-        gap: 6,
+        gap: 7,
         cursor: 'pointer',
         outline: 'none',
       }}
@@ -44,25 +45,25 @@ export function PosterCard({
         style={{
           position: 'relative',
           width: '100%',
-          aspectRatio: item.posterShape === 'LANDSCAPE' ? '16 / 9' : item.posterShape === 'SQUARE' ? '1 / 1' : '2 / 3',
-          borderRadius: 'var(--radius-poster)',
+          aspectRatio: item.posterShape === 'LANDSCAPE' ? '16 / 9' : item.posterShape === 'SQUARE' ? '1 / 1' : '0.675',
+          borderRadius: 12,
           overflow: 'hidden',
-          background: 'var(--bg-elevated)',
-          boxShadow: '0 8px 22px rgba(0, 0, 0, 0.35)',
-          transition: 'transform 200ms var(--ease-nuvio), box-shadow 200ms var(--ease-nuvio)',
+          background: '#171719',
+          boxShadow: '0 8px 22px rgba(0, 0, 0, 0.38)',
+          transition: 'transform 180ms var(--ease-nuvio), box-shadow 180ms var(--ease-nuvio)',
         }}
         onMouseEnter={(e) => {
-          e.currentTarget.style.transform = 'scale(1.035)';
+          e.currentTarget.style.transform = 'scale(1.03)';
           e.currentTarget.style.boxShadow = '0 16px 34px rgba(0, 0, 0, 0.58)';
         }}
         onMouseLeave={(e) => {
           e.currentTarget.style.transform = 'none';
-          e.currentTarget.style.boxShadow = '0 8px 22px rgba(0, 0, 0, 0.35)';
+          e.currentTarget.style.boxShadow = '0 8px 22px rgba(0, 0, 0, 0.38)';
         }}
       >
-        {item.poster && !imgFailed ? (
+        {imageUrl && !imgFailed ? (
           <img
-            src={item.poster}
+            src={imageUrl}
             alt={item.name}
             loading="lazy"
             onError={() => setImgFailed(true)}
@@ -76,15 +77,11 @@ export function PosterCard({
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              padding: 14,
-              textAlign: 'center',
-              fontSize: 13,
-              fontWeight: 600,
-              color: 'var(--text-muted)',
-              background: 'var(--bg-elevated)',
+              background: 'linear-gradient(155deg, #1E1F24 0%, #121214 100%)',
+              color: 'rgba(255,255,255,0.22)',
             }}
           >
-            {item.name}
+            <Film size={28} />
           </div>
         )}
 
@@ -111,7 +108,7 @@ export function PosterCard({
         )}
       </div>
 
-      <div style={{ padding: '0 2px' }}>
+      <div style={{ padding: '0 1px' }}>
         <div
           style={{
             fontSize: 13.5,
@@ -120,13 +117,15 @@ export function PosterCard({
             color: 'var(--text-primary)',
             overflow: 'hidden',
             textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
+            display: '-webkit-box',
+            WebkitLineClamp: 2,
+            WebkitBoxOrient: 'vertical',
           }}
         >
           {item.name}
         </div>
         {(item.releaseInfo || item.year) && (
-          <div style={{ fontSize: 12, lineHeight: '15px', color: 'var(--text-muted)', marginTop: 2 }}>
+          <div style={{ fontSize: 12, lineHeight: '16px', color: 'var(--text-muted)', marginTop: 2 }}>
             {item.releaseInfo || item.year}
           </div>
         )}

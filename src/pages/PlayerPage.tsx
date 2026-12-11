@@ -58,6 +58,7 @@ export function PlayerPage() {
     addons,
     activeParty,
     activeProfile,
+    getEnrichedMeta,
     integrationSettings,
     playerSettings,
     saveProgress,
@@ -264,9 +265,16 @@ export function PlayerPage() {
     if (!target) return;
     let cancelled = false;
 
+    const enriched = getEnrichedMeta(target.contentType, target.contentId);
+    const resolvedImdbId = target.contentId.startsWith('tt') ? target.contentId : enriched?.imdbId;
+
     const embedded = activeStream?.subtitles || [];
     setLoadingSubs(true);
-    fetchSubtitlesFromAddons(addons, target.contentType, target.videoId)
+    fetchSubtitlesFromAddons(addons, target.contentType, target.videoId, undefined, {
+      imdbId: resolvedImdbId,
+      season: target.season,
+      episode: target.episode,
+    })
       .then((addonSubs) => {
         if (!cancelled) setSubtitles([...embedded, ...addonSubs]);
       })
@@ -274,8 +282,7 @@ export function PlayerPage() {
         if (!cancelled) setLoadingSubs(false);
       });
 
-    const imdbId = target.contentId.startsWith('tt') ? target.contentId : undefined;
-    void fetchIntroDbSegments(imdbId, target.season, target.episode).then((seg) => {
+    void fetchIntroDbSegments(resolvedImdbId, target.season, target.episode).then((seg) => {
       if (!cancelled) setIntroSegments(seg);
     });
 
@@ -288,7 +295,7 @@ export function PlayerPage() {
     return () => {
       cancelled = true;
     };
-  }, [target, addons, activeStream]);
+  }, [target, addons, activeStream, getEnrichedMeta]);
 
   const persistCurrentProgress = useCallback(() => {
     const video = videoRef.current;

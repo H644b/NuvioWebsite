@@ -1,8 +1,11 @@
-import { getSupabaseClient, getSyncOriginClientId } from './supabase';
+import { getSupabaseClient, getSyncOriginClientId, loadServerConfiguration } from './supabase';
 import type {
+  AvatarCatalogItem,
   HomeCatalogPref,
+  HomeCatalogSyncResult,
   LibraryItem,
   NuvioProfile,
+  PinVerifyResult,
   WatchedItem,
   WatchProgressEntry,
 } from '../types/nuvio';
@@ -31,6 +34,61 @@ export interface RemoteAddonRow {
   sort_order: number;
 }
 
+export interface RemotePluginRow {
+  url: string;
+  name?: string | null;
+  enabled: boolean;
+  sort_order: number;
+}
+
+// ---------------------------------------------------------------------------
+// SyncPreferenceJson helpers (matches NuvioDesktop SyncPreferenceJson.kt)
+// ---------------------------------------------------------------------------
+
+export function encodeSyncString(value: string): { type: 'string'; value: string } {
+  return { type: 'string', value };
+}
+
+export function encodeSyncBoolean(value: boolean): { type: 'boolean'; value: boolean } {
+  return { type: 'boolean', value };
+}
+
+export function decodeSyncString(obj: Record<string, unknown> | null | undefined, key: string): string | null {
+  if (!obj || !(key in obj)) return null;
+  const entry = obj[key];
+  if (typeof entry === 'string') return entry;
+  if (entry && typeof entry === 'object') {
+    const rec = entry as { type?: unknown; value?: unknown };
+    if (rec.type === 'string' && typeof rec.value === 'string') {
+      return rec.value;
+    }
+    if (typeof rec.value === 'string') {
+      return rec.value;
+    }
+  }
+  return null;
+}
+
+export function decodeSyncBoolean(obj: Record<string, unknown> | null | undefined, key: string): boolean | null {
+  if (!obj || !(key in obj)) return null;
+  const entry = obj[key];
+  if (typeof entry === 'boolean') return entry;
+  if (entry && typeof entry === 'object') {
+    const rec = entry as { type?: unknown; value?: unknown };
+    if (rec.type === 'boolean' && typeof rec.value === 'boolean') {
+      return rec.value;
+    }
+    if (typeof rec.value === 'boolean') {
+      return rec.value;
+    }
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Profiles & Avatars
+// ---------------------------------------------------------------------------
+
 export async function pullProfilesFromServer(): Promise<NuvioProfile[]> {
   const supabase = getSupabaseClient();
   const { data, error } = await supabase.rpc('sync_pull_profiles');
@@ -51,21 +109,25 @@ export async function pullProfilesFromServer(): Promise<NuvioProfile[]> {
   }
 
   const rows = Array.isArray(data) ? data : [];
-  return rows.map((row: Record<string, unknown>) => {
-    const profileIndex = Number(row.profile_index ?? 1);
-    return {
-      id: String(row.id ?? `profile-${profileIndex}`),
-      userId: String(row.user_id ?? ''),
-      profileIndex,
-      name: String(row.name ?? `Profile ${profileIndex}`),
-      avatarColorHex: String(row.avatar_color_hex ?? '#1E88E5'),
-      avatarId: (row.avatar_id as string | null | undefined) ?? null,
-      avatarUrl: (row.avatar_url as string | null | undefined) ?? null,
-      usesPrimaryAddons: Boolean(row.uses_primary_addons),
-      usesPrimaryPlugins: Boolean(row.uses_primary_plugins),
-      pinEnabled: lockMap.get(profileIndex) ?? Boolean(row.pin_enabled),
-    };
-  });
+  return rows
+    .map((row: Record<string, unknown>) => {
+      const profileIndex = Number(row.profile_index ?? 1);
+      return {
+        id: String(row.id ?? `profile-${profileIndex}`),
+        userId: String(row.user_id ?? ''),
+        profileIndex,
+        name: String(row.name ?? `Profile ${profileIndex}`),
+        avatarColorHex: String(row.avatar_color_hex ?? '#1E88E5'),
+        avatarId: (row.avatar_id as string | null | undefined) ?? null,
+        avatarUrl: (row.avatar_url as string | null | undefined) ?? null,
+        profileBackgroundId: (row.profile_background_id as string | null | undefined) ?? null,
+        profileBackgroundUrl: (row.profile_background_url as string | null | undefined) ?? null,
+        usesPrimaryAddons: Boolean(row.uses_primary_addons),
+        usesPrimaryPlugins: Boolean(row.uses_primary_plugins),
+        pinEnabled: lockMap.get(profileIndex) ?? Boolean(row.pin_enabled),
+      };
+    })
+    .sort((a, b) => a.profileIndex - b.profileIndex);
 }
 
 export async function pushProfilesToServer(profiles: NuvioProfile[]): Promise<void> {
@@ -78,6 +140,8 @@ export async function pushProfilesToServer(profiles: NuvioProfile[]): Promise<vo
     uses_primary_plugins: p.usesPrimaryPlugins,
     avatar_id: p.avatarId ?? null,
     avatar_url: p.avatarUrl ?? null,
+    profile_background_id: p.profileBackgroundId ?? null,
+    profile_background_url: p.profileBackgroundUrl ?? null,
   }));
   const { error } = await supabase.rpc('sync_push_profiles', {
     p_client_max_profiles: MAX_PROFILES,
@@ -87,16 +151,140 @@ export async function pushProfilesToServer(profiles: NuvioProfile[]): Promise<vo
   if (error) throw new Error(error.message);
 }
 
-export async function verifyProfilePin(profileIndex: number, pin: string): Promise<boolean> {
+export async function deleteProfileFromServer(profileIndex: number): Promise<void> {
+  const supabase = getSupabaseClient();
+  const { error } = await supabase.rpc('sync_delete_profile_data', {
+    p_profile_id: profileIndex,
+    p_origin_client_id: getSyncOriginClientId(),
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function verifyProfilePin(profileIndex: number, pin: string): Promise<PinVerifyResult> {
   const supabase = getSupabaseClient();
   const { data, error } = await supabase.rpc('verify_profile_pin', {
-    p_profile_index: profileIndex,
+    p_profile_id: profileIndex,
     p_pin: pin,
   });
   if (error) throw new Error(error.message);
-  const row = Array.isArray(data) ? data[0] : data;
-  return Boolean(row?.unlocked);
+  const row = (Array.isArray(data) ? data[0] : data) as Record<string, unknown> | null;
+  return {
+    unlocked: Boolean(row?.unlocked),
+    retryAfterSeconds: Number(row?.retry_after_seconds ?? 0),
+    message: typeof row?.message === 'string' ? row.message : undefined,
+  };
 }
+
+export async function setProfilePin(profileIndex: number, pin: string, currentPin?: string): Promise<PinVerifyResult> {
+  const supabase = getSupabaseClient();
+  const params: Record<string, unknown> = {
+    p_profile_id: profileIndex,
+    p_pin: pin,
+  };
+  if (currentPin) params.p_current_pin = currentPin;
+  const { error } = await supabase.rpc('set_profile_pin', params);
+  if (error) {
+    return { unlocked: false, retryAfterSeconds: 0, message: error.message };
+  }
+  return { unlocked: true, retryAfterSeconds: 0 };
+}
+
+export async function clearProfilePin(profileIndex: number, currentPin?: string): Promise<PinVerifyResult> {
+  const supabase = getSupabaseClient();
+  const params: Record<string, unknown> = {
+    p_profile_id: profileIndex,
+  };
+  if (currentPin) params.p_current_pin = currentPin;
+  const { error } = await supabase.rpc('clear_profile_pin', params);
+  if (error) {
+    return { unlocked: false, retryAfterSeconds: 0, message: error.message };
+  }
+  return { unlocked: true, retryAfterSeconds: 0 };
+}
+
+export async function pullAvatarCatalog(): Promise<AvatarCatalogItem[]> {
+  const supabase = getSupabaseClient();
+  const backendUrl = loadServerConfiguration().backendUrl.replace(/\/+$/, '');
+  const items: AvatarCatalogItem[] = [];
+
+  try {
+    const { data, error } = await supabase.rpc('get_avatar_catalog');
+    if (!error && Array.isArray(data)) {
+      for (const row of data as Array<Record<string, unknown>>) {
+        if (row.is_active === false) continue;
+        const storagePath = String(row.storage_path ?? '');
+        const imageUrl = /^https?:\/\//i.test(storagePath)
+          ? storagePath
+          : storagePath
+            ? `${backendUrl}/storage/v1/object/public/avatars/${storagePath.replace(/^\/+/, '')}`
+            : undefined;
+        items.push({
+          id: String(row.id ?? ''),
+          displayName: String(row.display_name ?? ''),
+          storagePath,
+          category: String(row.category ?? 'character'),
+          sortOrder: Number(row.sort_order ?? 0),
+          bgColor: (row.bg_color as string | null | undefined) ?? null,
+          imageUrl,
+          memberOnly: false,
+        });
+      }
+    }
+  } catch {
+    // Ignore optional catalog errors
+  }
+
+  try {
+    const { data, error } = await supabase.rpc('get_member_profile_avatar_catalog');
+    if (!error && Array.isArray(data) && data.length > 0) {
+      const signed = await Promise.all(
+        (data as Array<Record<string, unknown>>).map(async (row) => {
+          const storagePath = String(row.storage_path ?? '');
+          let imageUrl: string | undefined;
+          if (storagePath) {
+            try {
+              const res = await supabase.storage.from('membership-profile-avatars').createSignedUrl(storagePath, 86400);
+              imageUrl = res.data?.signedUrl;
+            } catch {
+              imageUrl = undefined;
+            }
+          }
+          return {
+            id: String(row.id ?? ''),
+            displayName: String(row.display_name ?? ''),
+            storagePath,
+            category: String(row.category ?? 'member'),
+            sortOrder: Number(row.sort_order ?? 0),
+            bgColor: (row.bg_color as string | null | undefined) ?? null,
+            imageUrl,
+            memberOnly: true,
+          } satisfies AvatarCatalogItem;
+        }),
+      );
+      items.push(...signed.filter((i) => Boolean(i.imageUrl)));
+    }
+  } catch {
+    // Non-members or unavailable endpoint: silently skip
+  }
+
+  return items;
+}
+
+export function resolveProfileAvatarUrl(profile: NuvioProfile, catalog: AvatarCatalogItem[]): string | null {
+  const directUrl = profile.avatarUrl?.trim();
+  if (directUrl && /^https?:\/\//i.test(directUrl) && !/\s/.test(directUrl)) {
+    return directUrl;
+  }
+  if (profile.avatarId) {
+    const match = catalog.find((a) => a.id === profile.avatarId);
+    if (match?.imageUrl) return match.imageUrl;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Addons & Plugins
+// ---------------------------------------------------------------------------
 
 export async function pullAddonsFromServer(profileId: number): Promise<RemoteAddonRow[]> {
   const supabase = getSupabaseClient();
@@ -118,6 +306,30 @@ export async function pushAddonsToServer(profileId: number, addons: RemoteAddonR
   });
   if (error) throw new Error(error.message);
 }
+
+export async function pullPluginsFromServer(profileId: number): Promise<RemotePluginRow[]> {
+  const supabase = getSupabaseClient();
+  const { data, error } = await supabase
+    .from('plugins')
+    .select('url,name,enabled,sort_order')
+    .eq('profile_id', profileId)
+    .order('sort_order', { ascending: true });
+  if (error) throw new Error(error.message);
+  return (data || []) as RemotePluginRow[];
+}
+
+export async function pushPluginsToServer(profileId: number, plugins: RemotePluginRow[]): Promise<void> {
+  const supabase = getSupabaseClient();
+  const { error } = await supabase.rpc('sync_push_plugins', {
+    p_profile_id: profileId,
+    p_plugins: plugins,
+  });
+  if (error) throw new Error(error.message);
+}
+
+// ---------------------------------------------------------------------------
+// Library
+// ---------------------------------------------------------------------------
 
 export async function pullLibraryFromServer(profileId: number): Promise<LibraryItem[]> {
   const supabase = getSupabaseClient();
@@ -194,6 +406,10 @@ export async function deleteLibraryItemsFromServer(
   });
   if (error) throw new Error(error.message);
 }
+
+// ---------------------------------------------------------------------------
+// Watch Progress & Watched Items
+// ---------------------------------------------------------------------------
 
 export async function pullWatchProgressFromServer(profileId: number): Promise<WatchProgressEntry[]> {
   const supabase = getSupabaseClient();
@@ -314,6 +530,10 @@ export async function deleteWatchedItemsFromServer(profileId: number, items: Wat
   if (error) throw new Error(error.message);
 }
 
+// ---------------------------------------------------------------------------
+// Profile Settings Blob, Provider Credentials, Home Catalogs & Collections
+// ---------------------------------------------------------------------------
+
 export async function pullProfileSettingsBlob(profileId: number): Promise<Record<string, unknown> | null> {
   const supabase = getSupabaseClient();
   const { data, error } = await supabase.rpc('sync_pull_profile_settings_blob', {
@@ -338,23 +558,79 @@ export async function pushProfileSettingsBlob(
   });
 }
 
-export async function pullHomeCatalogSettings(profileId: number): Promise<HomeCatalogPref[] | null> {
+export async function pullHomeCatalogSettings(profileId: number): Promise<HomeCatalogSyncResult | null> {
   const supabase = getSupabaseClient();
   const { data, error } = await supabase.rpc('sync_pull_home_catalog_settings', {
     p_profile_id: profileId,
-    p_platform: 'shared',
+    p_platform: 'home_catalog_shared',
   });
   if (error) return null;
   const row = Array.isArray(data) ? data[0] : data;
-  const items = row?.settings_json?.items;
-  if (!Array.isArray(items)) return null;
-  return items.map((item: Record<string, unknown>) => ({
-    key: String(item.key ?? `${item.addon_url}:${item.type}:${item.catalog_id}`),
-    addonUrl: String(item.addon_url ?? ''),
-    catalogId: String(item.catalog_id ?? ''),
-    type: String(item.type ?? 'movie'),
-    title: String(item.custom_title || item.catalog_id || ''),
-    customTitle: String(item.custom_title || ''),
-    visible: item.enabled !== false,
-  }));
+  const settingsJson = row?.settings_json as Record<string, unknown> | undefined;
+  const rawItems = settingsJson?.items;
+  if (!Array.isArray(rawItems)) return null;
+
+  const items: HomeCatalogPref[] = rawItems.map((raw: Record<string, unknown>, idx: number) => {
+    const addonId = typeof raw.addon_id === 'string' ? raw.addon_id : undefined;
+    const addonUrl = typeof raw.addon_url === 'string' ? raw.addon_url : '';
+    const catalogId = String(raw.catalog_id ?? '');
+    const type = String(raw.type ?? 'movie');
+    const customTitle = String(raw.custom_title || '');
+    const rawKey = String(raw.key || `${addonId || addonUrl}:${type}:${catalogId}`);
+    return {
+      key: rawKey,
+      addonId,
+      addonUrl,
+      catalogId,
+      type,
+      title: customTitle || catalogId,
+      customTitle,
+      visible: raw.enabled !== false,
+      order: typeof raw.order === 'number' ? raw.order : idx,
+      isCollection: Boolean(raw.is_collection),
+      collectionId: typeof raw.collection_id === 'string' ? raw.collection_id : undefined,
+    };
+  });
+
+  return {
+    showCatalogType: settingsJson?.show_catalog_type !== false,
+    hideUnreleasedContent: Boolean(settingsJson?.hide_unreleased_content),
+    items: items.sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
+  };
+}
+
+export async function pullProviderCredentialsFromServer(
+  profileId: number,
+): Promise<Array<{ provider: string; value: string }>> {
+  const supabase = getSupabaseClient();
+  const { data, error } = await supabase.rpc('sync_pull_provider_credentials', {
+    p_profile_id: profileId,
+  });
+  if (error || !Array.isArray(data)) return [];
+
+  const result: Array<{ provider: string; value: string }> = [];
+  for (const row of data as Array<Record<string, unknown>>) {
+    const provider = String(row.provider ?? '');
+    const cred = row.credential_json as Record<string, unknown> | null | undefined;
+    if (!provider || !cred) continue;
+    const val =
+      (typeof cred.api_key === 'string' ? cred.api_key : undefined) ??
+      (typeof cred.client_id === 'string' ? cred.client_id : undefined) ??
+      '';
+    result.push({ provider, value: val.trim() });
+  }
+  return result;
+}
+
+export async function pullCollectionsFromServer(profileId: number): Promise<unknown[] | null> {
+  const supabase = getSupabaseClient();
+  const { data, error } = await supabase.rpc('sync_pull_collections', {
+    p_profile_id: profileId,
+  });
+  if (error) return null;
+  const row = Array.isArray(data) ? data[0] : data;
+  const collectionsJson = row?.collections_json as { collections?: unknown[] } | unknown[] | undefined;
+  if (Array.isArray(collectionsJson)) return collectionsJson;
+  if (collectionsJson && Array.isArray(collectionsJson.collections)) return collectionsJson.collections;
+  return null;
 }

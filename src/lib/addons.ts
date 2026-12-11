@@ -375,28 +375,59 @@ export async function fetchSubtitlesFromAddons(
   type: ContentType,
   videoId: string,
   extra?: Record<string, string | number | undefined>,
+  imdbFallback?: { imdbId?: string; season?: number; episode?: number },
 ): Promise<SubtitleTrack[]> {
-  const targets = addons.filter((a) => a.enabled && addonSupportsResource(a.manifest, 'subtitles', type, videoId));
-  const results = await Promise.allSettled(
-    targets.map(async (addon) => {
-      const url = buildAddonResourceUrl(addon.manifestUrl, 'subtitles', type, videoId, extra);
-      const res = await fetchAddonJson<{ subtitles?: Array<{ id?: string; url?: string; lang?: string }> }>(url, true);
-      const addonName = addon.userSetName || addon.manifest?.name || 'Subtitles';
-      return (res.subtitles || [])
-        .filter((s) => Boolean(s.url))
-        .map((s, idx) => ({
-          id: `${addonName}-${s.id || idx}-${s.lang || 'und'}`,
-          url: s.url!,
-          lang: s.lang || 'und',
-          label: `${(s.lang || 'Unknown').toUpperCase()} · ${addonName}`,
-          addonName,
-        }));
-    }),
-  );
+  const videoCandidates = [videoId];
+  if (
+    imdbFallback?.imdbId &&
+    !videoId.startsWith('tt') &&
+    typeof imdbFallback.season === 'number' &&
+    typeof imdbFallback.episode === 'number'
+  ) {
+    videoCandidates.push(`${imdbFallback.imdbId}:${imdbFallback.season}:${imdbFallback.episode}`);
+  } else if (imdbFallback?.imdbId && !videoId.startsWith('tt')) {
+    videoCandidates.push(imdbFallback.imdbId);
+  }
 
+  const tasks: Array<Promise<SubtitleTrack[]>> = [];
+  for (const vid of videoCandidates) {
+    const targets = addons.filter((a) => a.enabled && addonSupportsResource(a.manifest, 'subtitles', type, vid));
+    for (const addon of targets) {
+      tasks.push(
+        (async () => {
+          try {
+            const url = buildAddonResourceUrl(addon.manifestUrl, 'subtitles', type, vid, extra);
+            const res = await fetchAddonJson<{ subtitles?: Array<{ id?: string; url?: string; lang?: string }> }>(url, true);
+            const addonName = addon.userSetName || addon.manifest?.name || 'Subtitles';
+            return (res.subtitles || [])
+              .filter((s) => Boolean(s.url))
+              .map((s, idx) => ({
+                id: `${addonName}-${vid}-${s.id || idx}-${s.lang || 'und'}`,
+                url: s.url!,
+                lang: s.lang || 'und',
+                label: `${(s.lang || 'Unknown').toUpperCase()} · ${addonName}`,
+                addonName,
+              }));
+          } catch {
+            return [];
+          }
+        })(),
+      );
+    }
+  }
+
+  const results = await Promise.allSettled(tasks);
+  const seen = new Set<string>();
   const tracks: SubtitleTrack[] = [];
   for (const r of results) {
-    if (r.status === 'fulfilled') tracks.push(...r.value);
+    if (r.status === 'fulfilled') {
+      for (const t of r.value) {
+        if (!seen.has(t.url)) {
+          seen.add(t.url);
+          tracks.push(t);
+        }
+      }
+    }
   }
   return tracks;
 }
